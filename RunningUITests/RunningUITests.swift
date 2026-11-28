@@ -909,15 +909,17 @@ final class RunningUITests: XCTestCase {
 
         let groupName = app.staticTexts["New Group"]
         XCTAssertTrue(groupName.waitForExistence(timeout: 3))
-        groupName.swipeRight()
-
         let scale = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH 'interval_group_scale_'")).firstMatch
-        // A swipe that lands while the simulator is busy is taken for a scroll; try once more.
-        if !scale.waitForExistence(timeout: 5) {
-            groupName.swipeRight()
+        // A press and a slow drag opens the leading action where a quick swipe,
+        // taken for a scroll while the simulator is busy, does not.
+        for _ in 0..<3 where !scale.exists {
+            let start = groupName.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            let end = start.withOffset(CGVector(dx: 160, dy: 0))
+            start.press(forDuration: 0.1, thenDragTo: end)
+            _ = scale.waitForExistence(timeout: 3)
         }
-        XCTAssertTrue(scale.waitForExistence(timeout: 5))
+        XCTAssertTrue(scale.exists)
         scale.tap()
 
         let ninety = app.buttons["90%"]
