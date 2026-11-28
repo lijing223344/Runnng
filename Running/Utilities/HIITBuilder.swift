@@ -482,17 +482,31 @@ enum HITPlanBuilder {
     }
 
     /// The workbook's shorthand in the coach's language: "10-15 x 1min", "2-6sets",
-    /// and a bare "2-6" for the sets of the short intervals.
+    /// and a bare "2-6" for the sets of the short intervals. Each word is read
+    /// once, from its ending, so "sets" never comes out as "setss".
     static func describe(_ text: String, unit: String? = nil) -> String {
-        let words = text.contains(" x ") || text.contains("min") || text.contains("sec")
-            || text.contains("set") || text.contains("rep") ? text : text + (unit ?? "")
-        return words.replacingOccurrences(of: " min", with: "min")
+        var words = text.replacingOccurrences(of: " min", with: "min").split(separator: " ").map(String.init)
+        if let unit, !words.contains(where: { word in endings.contains { word.hasSuffix($0.suffix) } }) {
+            words[words.count - 1] += unit
+        }
+        return String(words.joined(separator: " "))
             .replacingOccurrences(of: " x ", with: " × ")
-            .replacingOccurrences(of: "min", with: "hit_unit_min".localized)
-            .replacingOccurrences(of: "sec", with: "hit_unit_sec".localized)
-            .replacingOccurrences(of: "sets", with: "hit_unit_sets".localized)
-            .replacingOccurrences(of: "set", with: "hit_unit_sets".localized)
-            .replacingOccurrences(of: "reps", with: "hit_unit_reps".localized)
+            .split(separator: " ")
+            .map { localizedWord(String($0)) }
+            .joined(separator: " ")
+    }
+
+    private static let endings: [(suffix: String, key: String)] = [
+        ("sets", "hit_unit_sets"), ("set", "hit_unit_sets"), ("min", "hit_unit_min"),
+        ("sec", "hit_unit_sec"), ("reps", "hit_unit_reps")
+    ]
+
+    /// "1min" is "1" and the word for minutes; the plural is read before the singular.
+    private static func localizedWord(_ word: String) -> String {
+        for ending in endings where word.hasSuffix(ending.suffix) {
+            return String(word.dropLast(ending.suffix.count)) + ending.key.localized
+        }
+        return word
     }
 
     static func groups(_ lanes: [HITGroup], template: HITTemplate, names: [UUID: String],

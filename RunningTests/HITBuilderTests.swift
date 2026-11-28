@@ -292,6 +292,22 @@ final class HITBuilderTests: XCTestCase {
     }
 
     @MainActor
+    func testTheWorkbooksShorthandIsReadOncePerWord() {
+        let sets = "hit_unit_sets".localized, minutes = "hit_unit_min".localized
+        let seconds = "hit_unit_sec".localized, reps = "hit_unit_reps".localized
+        // "2-6" has no unit of its own; one is supplied, and "sets" is not read again as "set".
+        XCTAssertEqual(HITPlanBuilder.describe("2-6", unit: "sets"), "2-6" + sets)
+        XCTAssertEqual(HITPlanBuilder.describe("1-2sets"), "1-2" + sets)
+        XCTAssertEqual(HITPlanBuilder.describe("2-5 set"), "2-5 " + sets)
+        XCTAssertEqual(HITPlanBuilder.describe("10-15 x 1min"), "10-15 × 1" + minutes)
+        XCTAssertEqual(HITPlanBuilder.describe("4-8min"), "4-8" + minutes)
+        XCTAssertEqual(HITPlanBuilder.describe("5-10 min"), "5-10" + minutes)
+        XCTAssertEqual(HITPlanBuilder.describe("8-12 x 90sec"), "8-12 × 90" + seconds)
+        XCTAssertEqual(HITPlanBuilder.describe("3-8 reps"), "3-8 " + reps)
+        XCTAssertEqual(HITPlanBuilder.describe("2-6", unit: "sets"), "2-6" + sets, "a unit is only added where none is written")
+    }
+
+    @MainActor
     func testAGroupSavedBeforeLanesCarriedAthletesStillOpens() throws {
         let legacy = ##"{"id":"11111111-1111-1111-1111-111111111111","name":"A","colorHex":"#FF5733","runDistance":100,"runTime":15,"restTime":45}"##
         let group = try JSONDecoder().decode(IntervalGroup.self, from: Data(legacy.utf8))
