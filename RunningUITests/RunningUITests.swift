@@ -929,6 +929,31 @@ final class RunningUITests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(identifier: "Duplicate group").count, 2)
     }
 
+    func testHITGeneratorLanesRunInTheIntervalSession() throws {
+        let app = launchApp(additionalArguments: [
+            "-ui_testing_seed_roster", "-ui_testing_seed_field_tests", "-ui_testing_open_hit_generator"
+        ])
+
+        // The seeded squad at the default prescription makes three lanes; one athlete has no VIFT.
+        let count = app.staticTexts["hit_lane_count"]
+        XCTAssertTrue(count.waitForExistence(timeout: 10))
+        XCTAssertEqual(count.label, "3")
+        let missing = app.descendants(matching: .any).matching(identifier: "hit_enter_周杰").firstMatch
+        XCTAssertTrue(missing.waitForExistence(timeout: 5))
+        XCTAssertTrue(missing.label.contains("VIFT"))
+
+        let generate = app.buttons["hit_generate_button"]
+        XCTAssertTrue(waitUntil(timeout: 5) { generate.exists && generate.isEnabled })
+        generate.tap()
+
+        // The lanes open in the interval training that already exists, each naming its athletes.
+        let roster = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'interval_lane_roster'"))
+        XCTAssertTrue(waitUntil(timeout: 20) { roster.count == 3 })
+        XCTAssertTrue(roster.firstMatch.label.contains("李明"))
+        XCTAssertTrue(app.buttons["Stop"].waitForExistence(timeout: 5))
+        stopActiveTraining(app)
+    }
+
     func testPaceAddPlanDoesNotClearExistingGroups() throws {
         let app = launchApp()
         openPaceTrainingPlans(app)
