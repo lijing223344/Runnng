@@ -9,6 +9,18 @@ struct ContentView: View {
             NavigationStack {
                 MiniHurdleSpacingView()
             }
+        case .fieldTests:
+            NavigationStack {
+                FieldTestSetupView()
+            }
+        case .hitGenerator:
+            NavigationStack {
+                HITGeneratorView()
+            }
+        case .roster:
+            NavigationStack {
+                AthleteRosterView()
+            }
         }
     }
 }

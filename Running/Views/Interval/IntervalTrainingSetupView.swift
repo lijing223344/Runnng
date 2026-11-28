@@ -27,6 +27,7 @@ struct IntervalTrainingSetupView: View {
     @State private var historyPlans: [SavedPlan] = []
     @State private var selectedHistoryPlanIDs: Set<UUID> = []
     @State private var copiedHistoryPlanSourceID: UUID?
+    @State private var scalingGroup: IntervalGroup?
 
     private enum SetupTab: String, CaseIterable, Identifiable {
         case create
@@ -110,6 +111,18 @@ struct IntervalTrainingSetupView: View {
         }
         .fullScreenCover(item: $historyLaunchSession, onDismiss: handleTrainingDismiss) { launchSession in
             IntervalBatchTrainingView(session: launchSession)
+        }
+        .confirmationDialog(
+            "group_scale_title".localized,
+            isPresented: Binding(get: { scalingGroup != nil }, set: { if !$0 { scalingGroup = nil } }),
+            titleVisibility: .visible,
+            presenting: scalingGroup
+        ) { group in
+            ForEach([80, 85, 90, 95, 105, 110, 115], id: \.self) { percent in
+                Button("\(percent)%") { duplicateGroup(group, scaledTo: percent) }
+            }
+        } message: { group in
+            Text("group_scale_message".localized(with: group.name))
         }
         .onAppear {
             guard !didLoad else { return }
@@ -292,6 +305,29 @@ struct IntervalTrainingSetupView: View {
                     toggleGroupSelection(group.id)
                 } onDuplicate: {
                     duplicateGroup(group)
+                }
+                // A third button on the card would squeeze its name to nothing,
+                // so the scaled copy lives one swipe in from the other side.
+                .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                    Button {
+                        scalingGroup = group
+                    } label: {
+                        Label("group_scale_action".localized, systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                    .tint(DS.Colors.interval)
+                    .accessibilityIdentifier("interval_group_scale_\(group.id.uuidString)")
+                }
+                .contextMenu {
+                    Button {
+                        duplicateGroup(group)
+                    } label: {
+                        Label("a11y_duplicate_group".localized, systemImage: "doc.on.doc")
+                    }
+                    Button {
+                        scalingGroup = group
+                    } label: {
+                        Label("group_scale_action".localized, systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
                 }
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                     Button(role: .destructive) {
@@ -514,6 +550,16 @@ struct IntervalTrainingSetupView: View {
         persistTraining()
     }
 
+    /// A lane for athletes at another speed: the same distance, every run and rest stretched.
+    private func duplicateGroup(_ group: IntervalGroup, scaledTo percent: Int) {
+        guard var copied = group.scaledCopy(percent: percent) else { return }
+        copied.sortOrder = training.groups.count
+        training.groups.append(copied)
+        selectedGroupIDs.insert(copied.id)
+        scalingGroup = nil
+        persistTraining()
+    }
+
     private func deleteGroup(_ group: IntervalGroup) {
         training.groups.removeAll { $0.id == group.id }
         selectedGroupIDs.remove(group.id)
@@ -650,6 +696,10 @@ struct IntervalGroupCard: View {
                         .font(.system(size: 11, design: .monospaced))
                         .monospacedDigit()
                         .foregroundStyle(DS.Colors.textTertiary)
+                }
+
+                if IntervalGroupRoster.hasContent(group) {
+                    IntervalGroupRoster(group: group)
                 }
 
                 ViewThatFits(in: .horizontal) {

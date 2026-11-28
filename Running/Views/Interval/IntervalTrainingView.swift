@@ -167,13 +167,19 @@ struct IntervalTrainingView: View {
                     if groupStates[index].isCompleted {
                         completedRow(group: group)
                     } else if training.groups.count > 1 {
-                        HStack(spacing: 8) {
-                            DSLaneTick(color: parseColor(group.colorHex))
-                            Text(group.name)
-                                .font(DS.Typo.cardSubtitle)
-                                .foregroundStyle(DS.Colors.textSecondary)
-                                .lineLimit(1)
-                        }
+                HStack(spacing: 8) {
+                    DSLaneTick(color: parseColor(group.colorHex))
+                    Text(group.name)
+                        .font(DS.Typo.cardSubtitle)
+                        .foregroundStyle(DS.Colors.textSecondary)
+                        .lineLimit(1)
+                    if let athletes = group.athletes, !athletes.isEmpty {
+                        Text(athletes.joined(separator: " · "))
+                            .font(DS.Typo.meta)
+                            .foregroundStyle(DS.Colors.textTertiary)
+                            .lineLimit(1)
+                    }
+                }
                     }
                 }
             }
@@ -252,6 +258,14 @@ struct IntervalTrainingView: View {
         // A delayed callback can cross several phases. Skip their expired audio cues.
         let cues = elapsed < 1 ? soundManager : nil
         let epsilon = 0.000_001
+        // Lanes that run together ask for the same sound at the same moment. Each
+        // sound goes out once a tick, however many lanes ask for it.
+        var played: Set<SoundType> = []
+        var countdowns: [String: (from: Double, to: Double, lead: Int)] = [:]
+        let countDown = { (from: Double, to: Double, lead: Int) in
+            let key = "\(lead)|\(Int(floor(from)))|\(Int(floor(to)))"
+            if countdowns[key] == nil { countdowns[key] = (from, to, lead) }
+        }
         for index in training.groups.indices {
             guard !groupStates[index].isCompleted && !groupStates[index].isPaused else { continue }
             let group = training.groups[index]
@@ -265,14 +279,14 @@ struct IntervalTrainingView: View {
                     let next = currentRemaining - remainingElapsed
                     groupStates[index].remainingTime = next
                     if groupStates[index].phase == .resting {
-                        cues?.playRestCountdownCues(from: previous, to: next, lead: group.restCountdownLeadSeconds)
+                        countDown(previous, next, group.restCountdownLeadSeconds)
                     }
                     remainingElapsed = 0
                 } else {
                     let previous = currentRemaining
                     groupStates[index].remainingTime = 0
                     if groupStates[index].phase == .resting {
-                        cues?.playRestCountdownCues(from: previous, to: 0, lead: group.restCountdownLeadSeconds)
+                        countDown(previous, 0, group.restCountdownLeadSeconds)
                     }
                     remainingElapsed -= currentRemaining
 
@@ -287,14 +301,14 @@ struct IntervalTrainingView: View {
                                 groupStates[index].phase = .resting
                                 groupStates[index].remainingTime = restAfter
                                 groupStates[index].isSetRest = false
-                                cues?.playSound(group.restSound)
+                                played.insert(group.restSound)
                             } else {
                                 groupStates[index].currentRepetition += 1
                                 groupStates[index].phase = .running
                                 let nextRepIndex = max(0, groupStates[index].currentRepetition - 1)
                                 groupStates[index].remainingTime = max(0, group.runTimeForRep(nextRepIndex))
                                 groupStates[index].isSetRest = false
-                                cues?.playSound(group.startSound)
+                                played.insert(group.startSound)
                             }
                         } else {
                             // Set completed
@@ -304,19 +318,19 @@ struct IntervalTrainingView: View {
                                     groupStates[index].phase = .resting
                                     groupStates[index].remainingTime = setRest
                                     groupStates[index].isSetRest = true
-                                    cues?.playSound(group.restSound)
+                                    played.insert(group.restSound)
                                 } else {
                                     groupStates[index].currentSet += 1
                                     groupStates[index].currentRepetition = 1
                                     groupStates[index].phase = .running
                                     groupStates[index].remainingTime = max(0, group.runTimeForRep(0))
                                     groupStates[index].isSetRest = false
-                                    cues?.playSound(group.startSound)
+                                    played.insert(group.startSound)
                                 }
                             } else {
                                 groupStates[index].isCompleted = true
                                 groupStates[index].phase = .completed
-                                cues?.playSound(group.endSound)
+                                played.insert(group.endSound)
                             }
                         }
                     } else if groupStates[index].phase == .resting {
@@ -327,11 +341,11 @@ struct IntervalTrainingView: View {
                                 groupStates[index].phase = .running
                                 groupStates[index].remainingTime = max(0, group.runTimeForRep(0))
                                 groupStates[index].isSetRest = false
-                                cues?.playSound(group.startSound)
+                                played.insert(group.startSound)
                             } else {
                                 groupStates[index].isCompleted = true
                                 groupStates[index].phase = .completed
-                                cues?.playSound(group.endSound)
+                                played.insert(group.endSound)
                             }
                         } else {
                             if groupStates[index].currentRepetition < group.effectiveRepetitions {
@@ -339,17 +353,23 @@ struct IntervalTrainingView: View {
                                 groupStates[index].phase = .running
                                 let nextRepIndex = max(0, groupStates[index].currentRepetition - 1)
                                 groupStates[index].remainingTime = max(0, group.runTimeForRep(nextRepIndex))
-                                cues?.playSound(group.startSound)
+                                played.insert(group.startSound)
                             } else {
                                 groupStates[index].isCompleted = true
                                 groupStates[index].phase = .completed
-                                cues?.playSound(group.endSound)
+                                played.insert(group.endSound)
                             }
                         }
                     } else {
                         remainingElapsed = 0
                     }
                 }
+            }
+        }
+        if cues != nil {
+            for sound in played.sorted(by: { $0.rawValue < $1.rawValue }) { soundManager.playSound(sound) }
+            for cue in countdowns.values.sorted(by: { $0.from > $1.from }) {
+                soundManager.playRestCountdownCues(from: cue.from, to: cue.to, lead: cue.lead)
             }
         }
         if let state = liveActivityState() {
@@ -488,6 +508,37 @@ struct IntervalTrainingView: View {
             completed: completed
         ) else { return }
         StorageManager.shared.addTrainingRecord(record)
+    }
+}
+
+// MARK: - Lane roster
+
+/// Who runs a lane the HIT generator made, and where its cones go. Nothing for
+/// a lane that was made by hand.
+struct IntervalGroupRoster: View {
+    let group: IntervalGroup
+
+    static func hasContent(_ group: IntervalGroup) -> Bool {
+        group.athletes?.isEmpty == false || group.shuttleLength != nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if let athletes = group.athletes, !athletes.isEmpty {
+                Text(athletes.joined(separator: " · "))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(DS.Colors.textSecondary)
+                    .lineLimit(2)
+            }
+            if let length = group.shuttleLength, let count = group.shuttleCount {
+                Text(String(format: "hit_lane_shuttle".localized, length, count))
+                    .font(DS.Typo.meta)
+                    .foregroundStyle(DS.Colors.textTertiary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("interval_lane_roster")
     }
 }
 
@@ -730,6 +781,13 @@ struct GroupTrainingCard: View {
             .padding(.horizontal, 20)
             .padding(.top, 18)
             .padding(.bottom, 14)
+
+            // A lane the HIT generator made says who runs it and where its cones go.
+            if IntervalGroupRoster.hasContent(group) {
+                IntervalGroupRoster(group: group)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 10)
+            }
 
             // ── Rep track ────────────────────────────────────────
             RepTrackView(

@@ -67,6 +67,12 @@ struct HomeView: View {
                     .padding(.bottom, DS.Space.sm)
 
                 entriesPanel
+
+                DSSectionLabel(text: "field_test_home_section".localized)
+                    .padding(.top, DS.Space.xxxl)
+                    .padding(.bottom, DS.Space.sm)
+
+                testEntriesPanel
             }
             .padding(.horizontal, DS.Space.page)
             .padding(.top, DS.Space.sm)
@@ -143,7 +149,7 @@ struct HomeView: View {
     // MARK: - Entries
 
     private var entriesPanel: some View {
-        VStack(spacing: 0) {
+        entryPanel {
             entryRow(
                 icon: "figure.run",
                 title: "pace_run".localized,
@@ -179,6 +185,45 @@ struct HomeView: View {
                 accessibilityID: "mini_hurdle_open_button",
                 destination: AnyView(MiniHurdleSpacingView())
             )
+        }
+    }
+
+    // MARK: Tests & programming
+
+    private var testEntriesPanel: some View {
+        entryPanel {
+            entryRow(
+                icon: "stopwatch",
+                title: "field_test_title".localized,
+                subtitle: "field_test_home_desc".localized,
+                accent: DS.Colors.fieldTest,
+                accessibilityID: "field_test_open_button",
+                destination: AnyView(FieldTestSetupView())
+            )
+            rowDivider
+            entryRow(
+                icon: "bolt",
+                title: "hit_generator_title".localized,
+                subtitle: "hit_generator_home_desc".localized,
+                accent: DS.Colors.hit,
+                accessibilityID: "hit_generator_open_button",
+                destination: AnyView(HITGeneratorView())
+            )
+            rowDivider
+            entryRow(
+                icon: "person.2",
+                title: "athlete_roster_title".localized,
+                subtitle: "athlete_roster_home_desc".localized,
+                accent: DS.Colors.athlete,
+                accessibilityID: "athlete_roster_open_button",
+                destination: AnyView(AthleteRosterView())
+            )
+        }
+    }
+
+    private func entryPanel<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0) {
+            content()
         }
         .background(
             RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)

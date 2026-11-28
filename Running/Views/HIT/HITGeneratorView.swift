@@ -1,0 +1,537 @@
+import SwiftUI
+
+// MARK: - HIT generator
+
+/// A prescription, the speed it asks of each athlete, and lanes that keep a squad
+/// together — then straight into the interval training that already runs it.
+struct HITGeneratorView: View {
+    private static let startTemplate = "N-PSI 15:15"
+
+    @State private var athletes: [Athlete] = []
+    @State private var selected: Set<UUID> = []
+    @State private var didLoad = false
+    @State private var category = "N-PSI"
+    @State private var templateID = HITGeneratorView.startTemplate
+    @State private var method: HITMethod = .ift
+    @State private var intensity: Double = 95
+    @State private var reps = 8
+    @State private var sets = 2
+    @State private var setRestMinutes = 3
+    @State private var restSeconds: Double = 15
+    @State private var shuttles = 1
+    @State private var startLoss: Double = 0
+    @State private var turnLoss: Double = 1
+    /// How far an athlete may sit from the lane's distance, in percent.
+    @State private var allowedDiff: Double = 7.5
+    @State private var editor: AthleteEditorMode?
+    @State private var trainingToStart: IntervalTraining?
+
+    private var template: HITTemplate { HITLibrary.all.first { $0.id == templateID } ?? HITLibrary.all[0] }
+    private var pool: [Athlete] { athletes.filter { selected.contains($0.id) } }
+
+    private var plan: (plans: [HITAthletePlan], missing: [UUID]) {
+        HITEngine.plans(athletes: pool.map { (id: $0.id, markers: $0.markers) }, method: method, intensityPercent: intensity,
+                        workSeconds: template.workSeconds, shuttles: shuttles, startLoss: startLoss, turnLoss: turnLoss)
+    }
+
+    private var lanes: [HITGroup] { HITEngine.groups(for: plan.plans, allowedDiff: allowedDiff / 100) }
+
+    var body: some View {
+        ZStack {
+            DS.Colors.bg.ignoresSafeArea()
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: DS.Space.lg) {
+                    templateCard
+                    doseCard
+                    lanesCard
+                    athletesCard
+                }
+                .padding(.horizontal, DS.Space.page)
+                .padding(.top, DS.Space.sm)
+                .padding(.bottom, DS.Space.lg)
+                .dsReadableColumn(640)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .accessibilityIdentifier("hit_generator_scroll")
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { generateBar }
+        .navigationTitle("hit_generator_title".localized)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(DS.Colors.bg, for: .navigationBar)
+        .fullScreenCover(item: $editor, onDismiss: reload) { mode in
+            AthleteEditorSheet(mode: mode, existing: athletes)
+        }
+        .fullScreenCover(item: $trainingToStart) { training in
+            IntervalTrainingView(training: training)
+        }
+        .onAppear {
+            guard !didLoad else { return }
+            didLoad = true
+            reload()
+            adopt(template)
+        }
+    }
+
+    // MARK: Athletes
+
+    private var athletesCard: some View {
+        VStack(alignment: .leading, spacing: DS.Space.md) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("hit_athletes".localized)
+                    .font(DS.Typo.cardTitle)
+                    .foregroundStyle(DS.Colors.textPrimary)
+                Text("\(pool.count)")
+                    .font(DS.Typo.timerSmall)
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Colors.hitInk)
+                Spacer(minLength: DS.Space.sm)
+                if !athletes.isEmpty {
+                    Button(action: toggleEveryone) {
+                        Text((selected.count == athletes.count ? "field_test_deselect_all" : "field_test_select_all").localized)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(DS.Colors.textSecondary)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("hit_select_all")
+                }
+            }
+            if athletes.isEmpty {
+                Text("hit_no_athletes".localized)
+                    .font(DS.Typo.cardSubtitle)
+                    .foregroundStyle(DS.Colors.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: DS.Space.sm)], spacing: DS.Space.sm) {
+                    ForEach(athletes) { athlete in
+                        DSPresetTile(title: athlete.label, isSelected: selected.contains(athlete.id)) {
+                            if selected.contains(athlete.id) { selected.remove(athlete.id) } else { selected.insert(athlete.id) }
+                        }
+                        .accessibilityIdentifier("hit_athlete_\(athlete.name)")
+                    }
+                }
+            }
+        }
+        .dsCard()
+    }
+
+    // MARK: Template
+
+    private var templateCard: some View {
+        VStack(alignment: .leading, spacing: DS.Space.md) {
+            HStack(spacing: DS.Space.md) {
+                DSSectionLabel(text: "hit_template".localized)
+                categoryMenu
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: DS.Space.sm)], spacing: DS.Space.sm) {
+                ForEach(HITLibrary.templates(in: category)) { option in
+                    DSPresetTile(
+                        title: HITPlanBuilder.workRestLabel(workSeconds: option.workSeconds, restSeconds: option.defaultRestSeconds),
+                        isSelected: option.id == templateID
+                    ) {
+                        templateID = option.id
+                        adopt(option)
+                    }
+                    .accessibilityIdentifier("hit_template_\(option.id)")
+                }
+            }
+            Text(templateSummary)
+                .font(DS.Typo.cardSubtitle)
+                .foregroundStyle(DS.Colors.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("hit_template_summary")
+        }
+        .dsCard()
+    }
+
+    private var categoryMenu: some View {
+        Menu {
+            ForEach(HITLibrary.categories, id: \.self) { code in
+                Button(HITPlanBuilder.categoryName(code)) { switchCategory(code) }
+            }
+        } label: {
+            HStack(spacing: DS.Space.xs) {
+                Text(HITPlanBuilder.categoryName(category))
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(DS.Colors.textPrimary)
+            .padding(.horizontal, DS.Space.md)
+            .frame(height: 32)
+            .background(
+                RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                    .fill(DS.Colors.field)
+            )
+            .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("hit_category_menu")
+    }
+
+    private var templateSummary: String {
+        var parts: [String] = []
+        for option in template.methods {
+            if let dose = template.dose(for: option) {
+                parts.append(HITPlanBuilder.number(dose.from) + "–" + HITPlanBuilder.number(dose.to) + " " + markerName(option))
+            }
+        }
+        let volume = String(format: "hit_template_summary".localized, HITPlanBuilder.describe(template.volume),
+                            HITPlanBuilder.describe(template.sets, unit: "sets"), HITPlanBuilder.describe(template.restBetweenSets))
+        return parts.joined(separator: " · ") + "\n" + volume
+    }
+
+    // MARK: Dose
+
+    private var doseCard: some View {
+        VStack(alignment: .leading, spacing: DS.Space.md) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("hit_dose".localized)
+                    .font(DS.Typo.cardTitle)
+                    .foregroundStyle(DS.Colors.textPrimary)
+                Spacer(minLength: DS.Space.sm)
+                Text(String(format: "hit_work_rest".localized, HITPlanBuilder.clock(template.workSeconds), HITPlanBuilder.clock(restSeconds)))
+                    .font(DS.Typo.timerSmall)
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Colors.hitInk)
+            }
+            if template.methods.count > 1 {
+                DSSegmentedPicker(selection: methodBinding, options: template.methods, accent: DS.Colors.hit) {
+                    markerName($0)
+                }
+                .accessibilityIdentifier("hit_method_picker")
+            }
+            intensitySlider
+            LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)],
+                      alignment: .leading, spacing: DS.Space.xs) {
+                HITStepper(title: "hit_reps".localized, value: "×\(reps)", canStepDown: reps > 1, canStepUp: reps < 200,
+                           stepDown: { reps -= 1 }, stepUp: { reps += 1 })
+                HITStepper(title: "hit_sets".localized, value: "×\(sets)", canStepDown: sets > 1, canStepUp: sets < 30,
+                           stepDown: { sets -= 1 }, stepUp: { sets += 1 })
+                HITStepper(title: "hit_set_rest".localized, value: "\(setRestMinutes) " + "hit_unit_min".localized,
+                           canStepDown: setRestMinutes > 0, canStepUp: setRestMinutes < 30,
+                           stepDown: { setRestMinutes -= 1 }, stepUp: { setRestMinutes += 1 })
+                HITStepper(title: "hit_rest".localized, value: HITPlanBuilder.clock(restSeconds),
+                           canStepDown: restSeconds > restStep, canStepUp: restSeconds < 3_600,
+                           stepDown: { restSeconds = max(0.5, restSeconds - restStep) }, stepUp: { restSeconds += restStep })
+                HITStepper(title: "hit_shuttles".localized, value: shuttles < 2 ? "hit_shuttles_straight".localized : "×\(shuttles)",
+                           canStepDown: shuttles > 1, canStepUp: shuttles < 10,
+                           stepDown: { shuttles -= 1 }, stepUp: { shuttles += 1 })
+                HITStepper(title: "hit_start_loss".localized, value: HITPlanBuilder.number(startLoss) + " s",
+                           canStepDown: startLoss > 0, canStepUp: startLoss < 5,
+                           stepDown: { startLoss = max(0, startLoss - 0.5) }, stepUp: { startLoss += 0.5 })
+                HITStepper(title: "hit_turn_loss".localized, value: HITPlanBuilder.number(turnLoss) + " s",
+                           canStepDown: turnLoss > 0, canStepUp: turnLoss < 3,
+                           stepDown: { turnLoss = max(0, turnLoss - 0.5) }, stepUp: { turnLoss += 0.5 })
+            }
+            if template.restKind == .active, let rest = template.restIFT ?? template.restMAS {
+                Text("hit_active_rest".localized(with: HITPlanBuilder.number(rest.from), HITPlanBuilder.number(rest.to),
+                                                 markerName(template.restIFT != nil ? .ift : .mas)))
+                    .font(DS.Typo.meta)
+                    .foregroundStyle(DS.Colors.textTertiary)
+            }
+            Text(totalText)
+                .font(DS.Typo.meta)
+                .foregroundStyle(DS.Colors.textTertiary)
+                .accessibilityIdentifier("hit_total")
+        }
+        .dsCard()
+    }
+
+    /// Half a second under a minute of rest, five above it.
+    private var restStep: Double { restSeconds < 60 ? 0.5 : 5 }
+
+    private var methodBinding: Binding<HITMethod> {
+        Binding(get: { method }, set: { chosen in
+            method = chosen
+            // The lower bound of the range is the cautious place to start.
+            if let dose = template.dose(for: chosen) { intensity = dose.from }
+        })
+    }
+
+    private var intensitySlider: some View {
+        VStack(alignment: .leading, spacing: DS.Space.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: DS.Space.xs) {
+                Text("hit_intensity".localized)
+                    .font(.system(size: 13))
+                    .foregroundStyle(DS.Colors.textSecondary)
+                Spacer(minLength: DS.Space.sm)
+                Text(HITPlanBuilder.number(intensity))
+                    .font(.system(size: 27, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Colors.hitInk)
+                    .accessibilityIdentifier("hit_intensity_value")
+                Text(markerName(method))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(DS.Colors.textSecondary)
+            }
+            if let dose = template.dose(for: method) {
+                Slider(value: $intensity, in: dose.from...dose.to, step: 0.5) {
+                    Text("hit_intensity".localized)
+                }
+                .tint(DS.Colors.hitInk)
+                .accessibilityIdentifier("hit_intensity_slider")
+                Text("hit_intensity_range".localized(with: HITPlanBuilder.number(dose.from), HITPlanBuilder.number(dose.to)))
+                    .font(DS.Typo.meta)
+                    .foregroundStyle(DS.Colors.textTertiary)
+            }
+        }
+    }
+
+    private var totalText: String {
+        let perSet = Double(reps) * (template.workSeconds + restSeconds) - restSeconds
+        let total = perSet * Double(sets) + Double(max(0, sets - 1) * setRestMinutes) * 60
+        return String(format: "hit_total_format".localized, reps, sets, HITPlanBuilder.clock(total))
+    }
+
+    // MARK: Lanes
+
+    private var lanesCard: some View {
+        VStack(alignment: .leading, spacing: DS.Space.md) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("hit_lanes".localized)
+                    .font(DS.Typo.cardTitle)
+                    .foregroundStyle(DS.Colors.textPrimary)
+                Text("\(lanes.count)")
+                    .font(DS.Typo.timerSmall)
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Colors.hitInk)
+                    .accessibilityIdentifier("hit_lane_count")
+                Spacer(minLength: DS.Space.sm)
+                Text("hit_allowed_diff".localized + " " + HITPlanBuilder.number(allowedDiff) + "%")
+                    .font(DS.Typo.meta)
+                    .foregroundStyle(DS.Colors.textTertiary)
+            }
+            Slider(value: $allowedDiff, in: 2.5...15, step: 0.5) {
+                Text("hit_allowed_diff".localized)
+            }
+            .tint(DS.Colors.hitInk)
+            .accessibilityIdentifier("hit_allowed_diff_slider")
+
+            ForEach(plan.missing.compactMap { id in athletes.first { $0.id == id } }) { athlete in
+                missingRow(athlete)
+            }
+            ForEach(lanes) { lane in
+                laneRow(lane)
+            }
+            if lanes.isEmpty, plan.missing.isEmpty {
+                Text("hit_no_lanes".localized)
+                    .font(DS.Typo.cardSubtitle)
+                    .foregroundStyle(DS.Colors.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("hit_lanes_note".localized)
+                .font(DS.Typo.meta)
+                .foregroundStyle(DS.Colors.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(HITLibrary.attribution)
+                .font(DS.Typo.meta)
+                .foregroundStyle(DS.Colors.textHint)
+        }
+        .dsCard()
+    }
+
+    private func missingRow(_ athlete: Athlete) -> some View {
+        let missing = athlete.markers.missing(for: method) ?? .mas
+        return HStack(spacing: DS.Space.sm) {
+            Image(systemName: "exclamationmark.circle")
+                .font(.system(size: 14))
+                .foregroundStyle(DS.Colors.warning)
+            Text(athlete.label + " " + String(format: "hit_missing".localized, missing.title))
+                .font(.system(size: 13))
+                .foregroundStyle(DS.Colors.textSecondary)
+                .lineLimit(2)
+            Spacer(minLength: DS.Space.sm)
+            Button {
+                editor = .edit(athlete)
+            } label: {
+                Text("hit_enter".localized)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(DS.Colors.textPrimary)
+                    .padding(.horizontal, DS.Space.md)
+                    .frame(height: 32)
+                    .background(
+                        RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                            .fill(DS.Colors.field)
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("hit_enter_\(athlete.name)")
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func laneRow(_ lane: HITGroup) -> some View {
+        let index = HITGroup.letters.firstIndex(of: lane.letter) ?? 0
+        let color = Color(hex: GroupColor.allCases[index % GroupColor.allCases.count].rawValue) ?? .white
+        let within = lane.maxDeviation <= allowedDiff / 100 + 1e-9
+        return VStack(alignment: .leading, spacing: DS.Space.xs) {
+            Rectangle().fill(DS.Colors.borderLight).frame(height: 1)
+            HStack(alignment: .firstTextBaseline, spacing: DS.Space.sm) {
+                Circle().fill(color).frame(width: 10, height: 10)
+                Text(String(format: "hit_lane_title".localized, lane.letter, lane.members.count))
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(DS.Colors.textPrimary)
+                Spacer(minLength: DS.Space.sm)
+                Text(String(format: "hit_lane_distance".localized, lane.target))
+                    .font(.system(size: 22, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Colors.textPrimary)
+            }
+            Text(membersLine(lane))
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(DS.Colors.textTertiary)
+                .lineLimit(4)
+            HStack {
+                Spacer(minLength: 0)
+                Text("hit_max_deviation".localized(with: HITPlanBuilder.number((lane.maxDeviation * 1000).rounded() / 10)) + "%")
+                    .font(DS.Typo.meta)
+                    .foregroundStyle(within ? DS.Colors.textTertiary : DS.Colors.warning)
+            }
+        }
+        .padding(.vertical, DS.Space.sm + 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("hit_lane_\(lane.letter)")
+    }
+
+    /// "王强 98 · 李明 95 (−3%)" — each athlete's own distance, and how far it sits from the lane's.
+    private func membersLine(_ lane: HITGroup) -> String {
+        lane.members.compactMap { member -> String? in
+            guard let athlete = pool.first(where: { $0.id == member.athleteID }) else { return nil }
+            let deviation = member.deviation(from: lane.target) * 100
+            let signed = FieldTestLook.signed(deviation)
+            return deviation == 0 ? "\(athlete.label) \(member.distance)" : "\(athlete.label) \(member.distance) (\(signed)%)"
+        }
+        .joined(separator: " · ")
+    }
+
+    // MARK: Generate
+
+    private var generateBar: some View {
+        Button(action: generate) {
+            Text(String(format: "hit_generate".localized, lanes.count))
+                .font(.system(size: 16, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity)
+                .frame(height: 50)
+                .background(
+                    RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                        .fill(lanes.isEmpty ? DS.Colors.card : DS.Colors.textPrimary)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                        .stroke(lanes.isEmpty ? DS.Colors.borderLight : Color.white.opacity(0.20), lineWidth: 1)
+                )
+                .foregroundStyle(lanes.isEmpty ? DS.Colors.textTertiary : DS.Colors.bg)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(ScaleButtonStyle())
+        .disabled(lanes.isEmpty)
+        .padding(.horizontal, DS.Space.page)
+        .padding(.vertical, DS.Space.md)
+        .background(DS.Colors.bg)
+        .accessibilityIdentifier("hit_generate_button")
+    }
+
+    private func generate() {
+        let names = Dictionary(pool.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
+        let training = HITPlanBuilder.training(lanes: lanes, template: template, names: names, reps: reps, sets: sets,
+                                               setRestSeconds: Double(setRestMinutes) * 60, restSeconds: restSeconds, shuttles: shuttles)
+        // Kept with the interval plans, so it can be run again from there.
+        if let data = try? JSONEncoder().encode(training) {
+            StorageManager.shared.upsertPlan(name: training.name, trainingType: .intervalTraining, configData: data)
+        }
+        trainingToStart = training
+    }
+
+    // MARK: Actions
+
+    /// "% MAS" is written against MAS; "VIFT" is what the workbook calls IFT.
+    private func markerName(_ method: HITMethod) -> String {
+        switch method {
+        case .mas: return "% " + "hit_marker_mas".localized
+        case .ift: return "% " + "hit_marker_vift".localized
+        case .asr: return "% " + "hit_marker_asr".localized
+        }
+    }
+
+    private func reload() {
+        athletes = StorageManager.shared.loadAthletes()
+        // The whole squad is in until someone is taken out.
+        for athlete in athletes { selected.insert(athlete.id) }
+    }
+
+    private func toggleEveryone() {
+        selected = selected.count == athletes.count ? [] : Set(athletes.map(\.id))
+    }
+
+    private func switchCategory(_ code: String) {
+        guard let first = HITLibrary.templates(in: code).first else { return }
+        category = code
+        templateID = first.id
+        adopt(first)
+    }
+
+    /// A template comes with its own dose: its lowest intensity, and as many
+    /// repetitions, sets and as much rest as its shortest volume holds.
+    private func adopt(_ template: HITTemplate) {
+        method = template.methods.first { $0 == .ift } ?? template.methods[0]
+        if let dose = template.dose(for: method) { intensity = dose.from }
+        reps = template.defaultReps
+        sets = template.defaultSets
+        setRestMinutes = Int(template.defaultSetRest / 60)
+        restSeconds = template.defaultRestSeconds
+    }
+}
+
+// MARK: - Stepper
+
+/// A value with a step either side: one line, so seven of them fit in a card.
+private struct HITStepper: View {
+    var title: String
+    var value: String
+    var canStepDown: Bool
+    var canStepUp: Bool
+    var stepDown: () -> Void
+    var stepUp: () -> Void
+
+    var body: some View {
+        HStack(spacing: DS.Space.xs) {
+            Text(title)
+                .font(.system(size: 12))
+                .foregroundStyle(DS.Colors.textTertiary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: DS.Space.xs)
+            button(symbol: "minus", enabled: canStepDown, action: stepDown)
+            Text(value)
+                .font(.system(size: 14, weight: .medium, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(DS.Colors.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(minWidth: 38)
+            button(symbol: "plus", enabled: canStepUp, action: stepUp)
+        }
+        .frame(minHeight: 36)
+    }
+
+    private func button(symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(enabled ? DS.Colors.textPrimary : DS.Colors.textHint)
+                .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                        .fill(DS.Colors.field)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+    }
+}

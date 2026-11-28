@@ -331,6 +331,11 @@ struct IntervalGroup: Codable, Identifiable {
     var sortOrder: Int
     var customRepeats: [IntervalRepeatConfig]?
     var intensityPercent: Double
+    /// Who runs the lane and how long a shuttle is, when the HIT generator made it.
+    /// Optional, so every plan saved before they existed still opens.
+    var athletes: [String]?
+    var shuttleLength: Int?
+    var shuttleCount: Int?
 
     init(
         id: UUID = UUID(),
@@ -348,7 +353,10 @@ struct IntervalGroup: Codable, Identifiable {
         endSound: SoundType = .finishArpeggio,
         sortOrder: Int = 0,
         customRepeats: [IntervalRepeatConfig]? = nil,
-        intensityPercent: Double = 100
+        intensityPercent: Double = 100,
+        athletes: [String]? = nil,
+        shuttleLength: Int? = nil,
+        shuttleCount: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -366,6 +374,9 @@ struct IntervalGroup: Codable, Identifiable {
         self.sortOrder = sortOrder
         self.customRepeats = customRepeats
         self.intensityPercent = intensityPercent
+        self.athletes = athletes
+        self.shuttleLength = shuttleLength
+        self.shuttleCount = shuttleCount
     }
 
     var isCustomRepeatsMode: Bool {
@@ -424,6 +435,9 @@ struct IntervalGroup: Codable, Identifiable {
         case sortOrder
         case customRepeats
         case intensityPercent
+        case athletes
+        case shuttleLength
+        case shuttleCount
     }
 
     init(from decoder: Decoder) throws {
@@ -445,6 +459,9 @@ struct IntervalGroup: Codable, Identifiable {
         self.sortOrder = try c.decodeIfPresent(Int.self, forKey: .sortOrder) ?? 0
         self.customRepeats = try c.decodeIfPresent([IntervalRepeatConfig].self, forKey: .customRepeats)
         self.intensityPercent = try c.decodeIfPresent(Double.self, forKey: .intensityPercent) ?? 100
+        self.athletes = try c.decodeIfPresent([String].self, forKey: .athletes)
+        self.shuttleLength = try c.decodeIfPresent(Int.self, forKey: .shuttleLength)
+        self.shuttleCount = try c.decodeIfPresent(Int.self, forKey: .shuttleCount)
     }
 }
 
@@ -458,6 +475,27 @@ struct IntervalTraining: Codable, Identifiable {
 extension IntervalTraining {
     func plannedSessionDuration() -> Double {
         Double(max(0, countdownSeconds)) + (groups.map { $0.totalPlannedDuration() }.max() ?? 0)
+    }
+}
+
+extension IntervalGroup {
+    /// A copy for athletes who cover the same distance at another speed: every
+    /// run and rest takes 100 / percent as long, so 90 % makes the lane 1/0.9 as long.
+    /// The roster is not copied — another speed means other athletes.
+    func scaledCopy(percent: Int) -> IntervalGroup? {
+        guard percent > 0 else { return nil }
+        let factor = 100.0 / Double(percent)
+        var copy = self
+        copy.id = UUID()
+        copy.name = "\(name) \(percent)%"
+        copy.runTime = max(1, Int((Double(runTime) * factor).rounded()))
+        copy.restTime = max(0, Int((Double(restTime) * factor).rounded()))
+        copy.setRestTime = setRestTime.map { $0 * factor }
+        copy.customRepeats = customRepeats?.map {
+            IntervalRepeatConfig(runTime: max(0, $0.runTime * factor), restTime: max(0, $0.restTime * factor))
+        }
+        copy.athletes = nil
+        return copy
     }
 }
 

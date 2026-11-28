@@ -20,12 +20,18 @@ enum DS {
         static let interval   = Color(red: 0.941, green: 0.463, blue: 0.102) // #F0761A
         static let model400   = Color(red: 0.184, green: 0.722, blue: 0.431) // #2FB86E
         static let miniHurdle = Color(red: 0.773, green: 0.639, blue: 0.357) // #C5A35B
+        static let fieldTest   = Color(red: 0.169, green: 0.686, blue: 0.769) // #2BAFC4
+        static let athlete     = Color(red: 0.549, green: 0.604, blue: 0.690) // #8C9AB0
+        static let hit         = Color(red: 0.878, green: 0.337, blue: 0.549) // #E0568C
 
         // Ink variants — for coloured text/icons on the dark ramp (≥ 4.5:1).
         static let paceRunInk    = Color(red: 0.427, green: 0.580, blue: 1.000) // #6D94FF
         static let intervalInk   = Color(red: 1.000, green: 0.604, blue: 0.322) // #FF9A52
         static let model400Ink   = Color(red: 0.337, green: 0.843, blue: 0.608) // #56D79B
         static let miniHurdleInk = Color(red: 0.871, green: 0.733, blue: 0.471) // #DEBB78
+        static let fieldTestInk  = Color(red: 0.384, green: 0.816, blue: 0.886) // #62D0E2
+        static let athleteInk    = Color(red: 0.706, green: 0.753, blue: 0.824) // #B4C0D2
+        static let hitInk        = Color(red: 0.957, green: 0.553, blue: 0.714) // #F48DB6
 
         // Semantic — meaning only, toned into the ramp.
         static let success = Color(red: 0.243, green: 0.812, blue: 0.557) // #3ECF8E
@@ -55,6 +61,9 @@ enum DS {
             if accent == interval { return intervalInk }
             if accent == model400 { return model400Ink }
             if accent == miniHurdle { return miniHurdleInk }
+            if accent == fieldTest { return fieldTestInk }
+            if accent == athlete { return athleteInk }
+            if accent == hit { return hitInk }
             return accent
         }
     }

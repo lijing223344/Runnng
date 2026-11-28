@@ -443,6 +443,33 @@ class SoundManager: ObservableObject {
         vibrate()
     }
 
+    // MARK: - Field test cues
+
+    /// The format every cue buffer has to be in: the engine's own.
+    var cueFormat: AVAudioFormat { audioFormat }
+
+    /// A node the field tests queue their cues on ahead of time. The shared pool
+    /// only knows how to play now, while a test needs each beep on the audio clock.
+    /// nil when audio is disabled (UI tests) or the engine will not start.
+    func makeCuePlayer() -> AVAudioPlayerNode? {
+        guard !isAudioDisabled else { return nil }
+        ensurePrepared()
+        ensureEngineRunning()
+        guard engine.isRunning else { return nil }
+        let player = AVAudioPlayerNode()
+        engine.attach(player)
+        engine.connect(player, to: mixer, format: audioFormat)
+        player.play()
+        return player
+    }
+
+    /// Stops and detaches a node made by `makeCuePlayer()`.
+    func releaseCuePlayer(_ player: AVAudioPlayerNode?) {
+        guard let player else { return }
+        player.stop()
+        engine.detach(player)
+    }
+
     // MARK: - Player Pool
 
     private let poolSize = 8

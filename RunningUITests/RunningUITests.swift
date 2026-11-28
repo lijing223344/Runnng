@@ -902,6 +902,29 @@ final class RunningUITests: XCTestCase {
         XCTAssertFalse(startButton.isEnabled)
     }
 
+    func testIntervalGroupDuplicatesAtAnotherSpeed() throws {
+        let app = launchApp()
+        openIntervalTrainingPlans(app)
+        addDefaultIntervalGroup(app)
+
+        let groupName = app.staticTexts["New Group"]
+        XCTAssertTrue(groupName.waitForExistence(timeout: 3))
+        groupName.swipeRight()
+
+        let scale = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'interval_group_scale_'")).firstMatch
+        XCTAssertTrue(scale.waitForExistence(timeout: 5))
+        scale.tap()
+
+        let ninety = app.buttons["90%"]
+        XCTAssertTrue(ninety.waitForExistence(timeout: 5))
+        ninety.tap()
+
+        // The same distance at 90 % of the speed: 15 s of running becomes 17.
+        XCTAssertTrue(app.staticTexts["New Group 90%"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.buttons.matching(identifier: "Duplicate group").count, 2)
+    }
+
     func testPaceAddPlanDoesNotClearExistingGroups() throws {
         let app = launchApp()
         openPaceTrainingPlans(app)

@@ -4,6 +4,9 @@ enum AppRuntimeConfiguration {
     enum LaunchDestination {
         case home
         case miniHurdle
+        case fieldTests
+        case hitGenerator
+        case roster
     }
 
     enum MiniHurdleSeedScenario: String {
@@ -55,7 +58,35 @@ enum AppRuntimeConfiguration {
         if arguments.contains("-ui_testing_open_mini_hurdle") {
             return .miniHurdle
         }
+        if arguments.contains("-ui_testing_open_field_tests") {
+            return .fieldTests
+        }
+        if arguments.contains("-ui_testing_open_hit_generator") {
+            return .hitGenerator
+        }
+        if arguments.contains("-ui_testing_open_roster") {
+            return .roster
+        }
         return .home
+    }
+
+    /// How fast the field test clock runs while audio is off, so a UI test does
+    /// not sit through twenty minutes of beeps. 1 is real time.
+    static func fieldTestTimeScale(arguments: [String] = ProcessInfo.processInfo.arguments) -> Double {
+        guard let index = arguments.firstIndex(of: "-ui_testing_field_test_time_scale"),
+              index + 1 < arguments.count,
+              let scale = Double(arguments[index + 1]), scale > 0 else {
+            return 1
+        }
+        return scale
+    }
+
+    static func shouldSeedRoster(arguments: [String] = ProcessInfo.processInfo.arguments) -> Bool {
+        arguments.contains("-ui_testing_seed_roster")
+    }
+
+    static func shouldSeedFieldTestResults(arguments: [String] = ProcessInfo.processInfo.arguments) -> Bool {
+        arguments.contains("-ui_testing_seed_field_tests")
     }
 
     static func miniHurdleScrollTarget(

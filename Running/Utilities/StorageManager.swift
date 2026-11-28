@@ -14,6 +14,7 @@ class StorageManager: ObservableObject {
         static let paceRunTraining = "pace_run_training"; static let intervalTraining = "interval_training_single"; static let savedPlans = "saved_plans"
         static let miniHurdleProfiles = "mini_hurdle_profiles"; static let selectedMiniHurdleProfileID = "selected_mini_hurdle_profile_id"
         static let soundCueMigration = "sound_cue_migration_v1"
+        static let athletes = "athletes"; static let fieldTestResults = "field_test_results"; static let fieldTestSettings = "field_test_settings"
     }
     private init() {
         observeCloudChanges()
@@ -96,7 +97,10 @@ class StorageManager: ObservableObject {
             Keys.intervalTraining,
             Keys.savedPlans,
             Keys.miniHurdleProfiles,
-            Keys.selectedMiniHurdleProfileID
+            Keys.selectedMiniHurdleProfileID,
+            Keys.athletes,
+            Keys.fieldTestResults,
+            Keys.fieldTestSettings
         ]
 
         for baseKey in baseKeysToDelete {
@@ -471,6 +475,114 @@ class StorageManager: ObservableObject {
         return try? JSONDecoder().decode(UUID.self, from: data)
     }
 
+    // MARK: - Athletes (roster)
+
+    func saveAthletes(_ athletes: [Athlete]) {
+        let key = scopedKey(Keys.athletes)
+        if let data = try? JSONEncoder().encode(athletes) {
+            defaults.set(data, forKey: key)
+            if shouldSyncToCloud {
+                sync.push(key: key, data: data)
+            }
+        }
+    }
+
+    func loadAthletes() -> [Athlete] {
+        if let data = loadData(for: Keys.athletes),
+           let athletes = try? JSONDecoder().decode([Athlete].self, from: data) {
+            return sortAthletes(athletes)
+        }
+        return []
+    }
+
+    @discardableResult
+    func upsertAthlete(_ athlete: Athlete) -> Athlete {
+        var stored = athlete
+        stored.name = Athlete.trimmed(athlete.name)
+        stored.number = Athlete.trimmed(athlete.number)
+        stored.updatedAt = Date()
+        var athletes = loadAthletes()
+        if let idx = athletes.firstIndex(where: { $0.id == stored.id }) {
+            athletes[idx] = stored
+        } else {
+            athletes.append(stored)
+        }
+        saveAthletes(athletes)
+        return stored
+    }
+
+    /// Removes the athlete together with every result they own, so no score is
+    /// left pointing at a name that no longer exists. The caller confirms the
+    /// count first.
+    func deleteAthlete(_ athleteID: UUID) {
+        let remaining = loadAthletes().filter { $0.id != athleteID }
+        saveAthletes(remaining)
+        let results = loadFieldTestResults()
+        let kept = results.filter { $0.athleteID != athleteID }
+        if kept.count != results.count {
+            saveFieldTestResults(kept)
+        }
+    }
+
+    func fieldTestResultCount(athleteID: UUID) -> Int {
+        loadFieldTestResults().filter { $0.athleteID == athleteID }.count
+    }
+
+    // MARK: - Field test results
+
+    func saveFieldTestResults(_ results: [FieldTestResult]) {
+        let key = scopedKey(Keys.fieldTestResults)
+        if let data = try? JSONEncoder().encode(results) {
+            defaults.set(data, forKey: key)
+            if shouldSyncToCloud {
+                sync.push(key: key, data: data)
+            }
+        }
+    }
+
+    func loadFieldTestResults() -> [FieldTestResult] {
+        if let data = loadData(for: Keys.fieldTestResults),
+           let results = try? JSONDecoder().decode([FieldTestResult].self, from: data) {
+            return results.sorted { lhs, rhs in
+                if lhs.date == rhs.date { return lhs.createdAt > rhs.createdAt }
+                return lhs.date > rhs.date
+            }
+        }
+        return []
+    }
+
+    /// Keeps the results and marks the athletes with the speeds the sittings measured.
+    func addFieldTestResults(_ results: [FieldTestResult]) {
+        guard !results.isEmpty else { return }
+        saveFieldTestResults(loadFieldTestResults() + results)
+        saveAthletes(FieldTestMarker.applying(results, to: loadAthletes()))
+    }
+
+    func deleteFieldTestResults(_ ids: [UUID]) {
+        let remaining = loadFieldTestResults().filter { !ids.contains($0.id) }
+        saveFieldTestResults(remaining)
+    }
+
+    // MARK: - Field test setup
+
+    func saveFieldTestSettings(_ settings: FieldTestSettings) {
+        let key = scopedKey(Keys.fieldTestSettings)
+        if let data = try? JSONEncoder().encode(settings) {
+            defaults.set(data, forKey: key)
+            if shouldSyncToCloud {
+                sync.push(key: key, data: data)
+            }
+        }
+    }
+
+    func loadFieldTestSettings() -> FieldTestSettings {
+        if let data = loadData(for: Keys.fieldTestSettings),
+           let settings = try? JSONDecoder().decode(FieldTestSettings.self, from: data) {
+            return settings
+        }
+        return FieldTestSettings()
+    }
+
     // MARK: - Reset
 
     func resetForUITests() {
@@ -493,7 +605,10 @@ class StorageManager: ObservableObject {
             "\(Keys.savedPlans)::",
             "\(Keys.miniHurdleProfiles)::",
             "\(Keys.selectedMiniHurdleProfileID)::",
-            "\(Keys.soundCueMigration)::"
+            "\(Keys.soundCueMigration)::",
+            "\(Keys.athletes)::",
+            "\(Keys.fieldTestResults)::",
+            "\(Keys.fieldTestSettings)::"
         ]
         for key in defaults.dictionaryRepresentation().keys {
             if scopedPrefixes.contains(where: { key.hasPrefix($0) }) {
@@ -512,6 +627,9 @@ class StorageManager: ObservableObject {
         defaults.removeObject(forKey: Keys.miniHurdleProfiles)
         defaults.removeObject(forKey: Keys.selectedMiniHurdleProfileID)
         defaults.removeObject(forKey: Keys.soundCueMigration)
+        defaults.removeObject(forKey: Keys.athletes)
+        defaults.removeObject(forKey: Keys.fieldTestResults)
+        defaults.removeObject(forKey: Keys.fieldTestSettings)
 
         currentUser = nil
         isLoggedIn = false
@@ -553,6 +671,57 @@ class StorageManager: ObservableObject {
         saveSelectedMiniHurdleProfileID(athleteBID)
     }
 
+    /// A squad and a couple of test days, for walking the field test screens
+    /// in a UI test. The roster is only written when asked for or still empty.
+    func seedFieldTestsForUITestsIfNeeded() {
+        let seedsRoster = AppRuntimeConfiguration.shouldSeedRoster()
+        let seedsResults = AppRuntimeConfiguration.shouldSeedFieldTestResults()
+        guard seedsRoster || seedsResults else { return }
+
+        if seedsRoster || loadAthletes().isEmpty {
+            // Name, jersey, MAS, MSS, VIFT. One athlete has no VIFT, so the
+            // generator's "not grouped yet" state can be walked too.
+            let squad: [(String, String, Double?, Double?, Double?)] = [
+                ("李明", "7", 4.44, 7.30, 5.62), ("王强", "12", 4.90, 8.10, 5.80), ("张伟", "23", 3.75, 7.60, 4.50),
+                ("赵磊", "5", 4.64, 7.20, 5.57), ("陈浩", "11", 3.70, 7.65, 4.44), ("刘洋", "8", 3.83, 7.00, 4.60),
+                ("杨帆", "9", 4.30, 7.10, 5.05), ("黄鑫", "4", 4.20, 7.40, 4.79), ("周杰", "15", 3.58, 6.90, nil),
+                ("吴磊", "21", 4.35, 7.35, 5.20)
+            ]
+            saveAthletes(squad.enumerated().map { index, entry in
+                Athlete(id: Self.seededID(index), name: entry.0, number: entry.1, mas: entry.2, mss: entry.3, vift: entry.4)
+            })
+        }
+        guard seedsResults else { return }
+
+        let athletes = loadAthletes()
+        guard !athletes.isEmpty else { return }
+        let calendar = Calendar.current
+        var results: [FieldTestResult] = []
+        for (index, athlete) in athletes.prefix(10).enumerated() {
+            let spread = index % 5
+            let sittings: [(daysAgo: Int, kind: FieldTestKind, segments: Int)] = [
+                (-40, .yoyoIR1, 56 + spread * 4), (-6, .yoyoIR1, 62 + spread * 4), (-3, .ift28m, 14 + spread)
+            ]
+            for sitting in sittings {
+                guard let day = calendar.date(byAdding: .day, value: sitting.daysAgo, to: Date()),
+                      let date = calendar.date(bySettingHour: 10, minute: 0, second: 0, of: day) else { continue }
+                let test = FieldTestProtocol.of(sitting.kind)
+                results.append(FieldTestResult(
+                    id: Self.seededID(100 + results.count), kind: sitting.kind, athleteID: athlete.id, date: date,
+                    score: test.score(completedSegments: sitting.segments)
+                ))
+            }
+        }
+        // Fixed IDs, so launching with the flag twice does not double the sittings.
+        let existing = loadFieldTestResults()
+        let existingIDs = Set(existing.map(\.id))
+        saveFieldTestResults(existing + results.filter { !existingIDs.contains($0.id) })
+    }
+
+    private static func seededID(_ number: Int) -> UUID {
+        UUID(uuidString: String(format: "F1E1D000-0000-0000-0000-%012d", number)) ?? UUID()
+    }
+
     // MARK: - Internal Helpers
 
     private var shouldSyncToCloud: Bool {
@@ -589,7 +758,10 @@ class StorageManager: ObservableObject {
             Keys.intervalTraining,
             Keys.savedPlans,
             Keys.miniHurdleProfiles,
-            Keys.selectedMiniHurdleProfileID
+            Keys.selectedMiniHurdleProfileID,
+            Keys.athletes,
+            Keys.fieldTestResults,
+            Keys.fieldTestSettings
         ]
 
         for baseKey in baseKeys {
@@ -610,6 +782,15 @@ class StorageManager: ObservableObject {
                 return lhs.updatedAt > rhs.updatedAt
             }
             return lhs.lastUsedAt > rhs.lastUsedAt
+        }
+    }
+
+    /// A roster is scanned for a name, so it keeps one fixed order instead of
+    /// reshuffling after every test.
+    private func sortAthletes(_ athletes: [Athlete]) -> [Athlete] {
+        athletes.sorted { lhs, rhs in
+            let order = lhs.name.localizedStandardCompare(rhs.name)
+            return order == .orderedSame ? lhs.id.uuidString < rhs.id.uuidString : order == .orderedAscending
         }
     }
 }

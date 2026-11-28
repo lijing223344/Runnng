@@ -27,7 +27,10 @@ final class CloudSyncManager: ObservableObject {
         "pace_run_training",
         "interval_training_single",
         "mini_hurdle_profiles",
-        "selected_mini_hurdle_profile_id"
+        "selected_mini_hurdle_profile_id",
+        "athletes",
+        "field_test_results",
+        "field_test_settings"
     ]
 
     private init() {
@@ -128,6 +131,10 @@ final class CloudSyncManager: ObservableObject {
             mergePlans(remoteData: remoteData, localKey: key)
         case "training_records":
             mergeRecords(remoteData: remoteData, localKey: key)
+        case "athletes":
+            mergeByID(Athlete.self, remoteData: remoteData, localKey: key, stamp: \.updatedAt)
+        case "field_test_results":
+            mergeByID(FieldTestResult.self, remoteData: remoteData, localKey: key, stamp: \.createdAt)
         default:
             // For settings and single training configs, remote overwrites local
             defaults.set(remoteData, forKey: key)
@@ -185,6 +192,30 @@ final class CloudSyncManager: ObservableObject {
         }
 
         if let data = try? encoder.encode(merged) {
+            defaults.set(data, forKey: localKey)
+        }
+    }
+
+    /// Union by ID for arrays that are both appended to and edited in place
+    /// (roster, test results): when both sides hold an ID, the newer stamp wins.
+    private func mergeByID<T: Codable & Identifiable>(
+        _ type: T.Type, remoteData: Data, localKey: String, stamp: @escaping (T) -> Date
+    ) where T.ID == UUID {
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+
+        guard let remote = try? decoder.decode([T].self, from: remoteData) else { return }
+        let local = defaults.data(forKey: localKey).flatMap { try? decoder.decode([T].self, from: $0) } ?? []
+
+        var merged: [UUID: T] = [:]
+        merged.reserveCapacity(local.count + remote.count)
+        for item in local { merged[item.id] = item }
+        for item in remote {
+            if let existing = merged[item.id], stamp(existing) >= stamp(item) { continue }
+            merged[item.id] = item
+        }
+
+        if let data = try? encoder.encode(Array(merged.values)) {
             defaults.set(data, forKey: localKey)
         }
     }
