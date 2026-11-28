@@ -913,6 +913,10 @@ final class RunningUITests: XCTestCase {
 
         let scale = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH 'interval_group_scale_'")).firstMatch
+        // A swipe that lands while the simulator is busy is taken for a scroll; try once more.
+        if !scale.waitForExistence(timeout: 5) {
+            groupName.swipeRight()
+        }
         XCTAssertTrue(scale.waitForExistence(timeout: 5))
         scale.tap()
 
