@@ -669,8 +669,10 @@ final class FieldTestAudioController: ObservableObject {
             let text = FieldTestSpeechText.text(for: phrase, kind: test.kind, language: speechLanguage)
             guard let window = windows[phrase] else { continue }
             var outcome = await renderer.render(text)
-            if case .buffer(let buffer) = outcome, duration(of: buffer) > window, phase == .preparing {
+            guard self.renderer === renderer else { return }
+            if case .buffer(let buffer) = outcome, duration(of: buffer) > window {
                 outcome = await renderer.render(text, rate: 1.16)
+                guard self.renderer === renderer else { return }
             }
             switch outcome {
             case .buffer(let buffer):
@@ -685,7 +687,6 @@ final class FieldTestAudioController: ObservableObject {
             case .timedOut:
                 voiceDropped = true
                 return
-            // The coach asked to start; what was rendered already still plays.
             case .aborted:
                 return
             }
@@ -695,7 +696,10 @@ final class FieldTestAudioController: ObservableObject {
     /// Starts on the tones without waiting for the rest of the voice.
     func skipSpeech() {
         guard phase == .preparing else { return }
+        speech.removeAll()
+        voiceDropped = false
         renderer?.abort()
+        renderer = nil
     }
 
     /// Queues everything still ahead of `time` against a fresh host-time anchor.

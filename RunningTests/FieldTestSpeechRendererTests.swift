@@ -58,6 +58,28 @@ final class FieldTestSpeechRendererTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testCancellingOrSkippingPreparationCannotRestartSpeech() async throws {
+        let sound = SoundManager.shared
+        let previous = sound.volume
+        sound.setVolume(0)
+        sound.beginTrainingRuntimeSupport()
+        defer { sound.endTrainingRuntimeSupport(); sound.setVolume(previous) }
+        for cancel in [false, true] {
+            let player = FieldTestAudioController(test: .of(.yoyoIR1), language: "en", sound: sound)
+            defer { player.stop() }
+            let start = Task { await player.start() }
+            while player.phase == .idle { await Task.yield() }
+            try XCTSkipUnless(player.phase == .preparing, "No speech renderer available")
+            if cancel { player.stop() } else { player.skipSpeech() }
+            await start.value
+            XCTAssertEqual(player.phase, cancel ? .idle : .running)
+            XCTAssertEqual(player.scheduledTones.isEmpty, cancel)
+            XCTAssertEqual(player.preparedSpeech, 0)
+            XCTAssertFalse(player.voiceDropped)
+        }
+    }
+
     /// A synthesizer with no voice for a language never answers. Before the
     /// timeout this test hung for good; the coach's screen hung with it.
     func testARenderAlwaysComesBackWithinTheTimeout() async {

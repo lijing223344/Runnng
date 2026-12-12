@@ -61,6 +61,26 @@ final class FieldCourseAndSoundTests: XCTestCase {
         }
     }
 
+    func testRunnerDrivesTheOppositeArmAndSettlesOnlyAtTurns() {
+        func pose(_ fraction: Double, turn: Bool = false, launch: Bool = false, active: Bool = true) -> RunnerStride {
+            RunnerStride(fraction: fraction, seconds: 0.66, distance: 28, speed: 16, walking: false, moving: active,
+                         entry: launch ? .ready : turn ? .turn : .through, exit: turn ? .turn : .through)
+        }
+        let drive = pose(0.26)
+        XCTAssertLessThan(drive.near.knee.x, drive.far.knee.x)
+        XCTAssertGreaterThan(drive.near.hand.x, drive.far.hand.x)
+        XCTAssertGreaterThan(drive.near.pitch, drive.far.pitch)
+        let next = pose(0.76)
+        XCTAssertEqual(drive.near.knee.x, next.far.knee.x, accuracy: 0.001)
+        XCTAssertEqual(drive.near.hand.y, next.far.hand.y, accuracy: 0.001)
+        XCTAssertEqual(pose(0, launch: true).near.ankle, pose(0, active: false).near.ankle)
+        XCTAssertEqual(pose(0, launch: true).shoulder, pose(0, active: false).shoulder)
+        XCTAssertEqual(pose(1).pivot, 0)
+        XCTAssertEqual(pose(1, turn: true).pivot, 1)
+        XCTAssertEqual(pose(1, turn: true).hip, pose(0, turn: true).hip)
+        XCTAssertEqual(pose(1, turn: true).shoulder.x, 0)
+    }
+
     func testRestCuesDoNotStackOrPlayExpiredSeconds() {
         var cues = TrainingTickAudio()
         cues.playRestCountdownCues(from: 3, to: 2.99, lead: 3)
@@ -129,7 +149,14 @@ final class FieldCourseAndSoundTests: XCTestCase {
                     let previousEnd = test.segments[i - 1].endTime
                     XCTAssertLessThanOrEqual(abs(position(test, previousEnd) - last), 0.5 + 1e-6)
                 }
+                let departure = FieldTestCourse.location(in: test, at: test.progress(at: run.startTime))
+                XCTAssertEqual(departure.entry, .ready)
                 for delta in run.stage.lineTimes {
+                    let t = run.startTime + delta
+                    let approach = FieldTestCourse.location(in: test, at: test.progress(at: t - 1e-6))
+                    let leave = FieldTestCourse.location(in: test, at: test.progress(at: t))
+                    XCTAssertEqual(approach.exit, approach.target == 0.5 ? .through : .turn)
+                    if t < run.endTime - 1e-6 { XCTAssertEqual(leave.entry, approach.exit) }
                     let now = position(test, run.startTime + delta)
                     XCTAssertEqual(abs(now - last), 0.5, accuracy: 1e-8)
                     last = now

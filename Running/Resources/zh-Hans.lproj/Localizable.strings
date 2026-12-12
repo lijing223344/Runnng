@@ -638,12 +638,10 @@
 "field_test_live_resting_ift" = "回到最后一次蜂鸣确认的线";
 "field_test_live_rest" = "歇 %d 秒";
 "field_test_live_first_shuttle" = "第一趟还没完成，稍后再点";
-"field_test_live_preparing" = "正在准备语音";
-"field_test_live_preparing_count" = "合成 %d / %d 条播报 · 不联网";
+"field_test_live_preparing_count" = "准备语音 %d/%d";
 "field_test_live_no_audio" = "音频没能启动，本次只走计时";
 "field_test_live_no_voice" = "部分语音不可用，请跟随提示音";
-"field_test_live_skip_voice" = "不等语音，直接开始";
-"field_test_live_cancel" = "取消测试";
+"field_test_live_skip_voice" = "仅用提示音开始";
 "field_test_stop_title" = "结束测试？";
 "field_test_stop_message" = "还有 %d 人在测。";
 "field_test_stop_score_rest" = "按最后完成的成绩记录并结束";
@@ -673,7 +671,7 @@
 "unit_mps" = "m/s";
 "field_test_step_down" = "减一段";
 "field_test_step_up" = "加一段";
-"field_test_save_button" = "保存并更新档案（%d 人）";
+"field_test_save_button" = "保存至档案（%d 人）";
 "field_test_saved_toast" = "已保存 %d 条成绩";
 /* 位置占位符：三个参数依次是「成绩条数、指标名、人数」，与代码传参顺序一致，语序可随意。 */
 "field_test_saved_markers" = "已保存 %1$d 条 · %3$d 人的 %2$@ 已写入档案";
@@ -881,7 +879,7 @@
 "field_test_recovery_mark" = "恢复";
 "field_test_level_label" = "等级";
 
-"field_test_ir1_estimate" = "MAS 根据 IR1 完成距离估算，个体误差可能较大。训练配速优先采用实测值。";
+"field_test_ir1_estimate" = "IR1 从 14.5 km/h 级起估算 MAS。上一级速度 + 0.5 × 本级完成趟数 ÷ 8。训练配速优先用实测值。";
 "export_col_mas_source" = "MAS 类型";
 
 "field_voice_app" = "跟随应用语言";
@@ -923,3 +921,7 @@
 
 "export_mas_estimate" = "估算";
 "export_mas_test" = "测试末级";
+
+"field_test_ir1_last" = "末趟";
+"export_mas_ir1" = "IR1 级内折算";
+"export_col_mas_kmh" = "MAS (km/h)";

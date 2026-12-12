@@ -93,12 +93,11 @@ struct FieldCourseDiagram: View {
                     } else {
                         let walking = reading.phase == .resting
                         let speed = test.segments[reading.segmentIndex].stage.speedKmh
-                        let scale: CGFloat = expanded ? 1.68 : 1.16
+                        let scale: CGFloat = expanded ? 2.05 : 1.48
                         let distance = abs(x(marker.target) - x(marker.legStart)) / scale
                         let stride = RunnerStride(fraction: marker.legFraction, seconds: marker.legDuration,
                                                   distance: distance, speed: speed, walking: walking, moving: marker.moving,
-                                                  turnsAtStart: !ift || marker.legStart != 0.5,
-                                                  turnsAtEnd: !ift || marker.target != 0.5)
+                                                  entry: marker.entry, exit: marker.exit)
                         stride.draw(&context, foot: CGPoint(x: point, y: y), heading: marker.heading, ink: ink, scale: scale)
                     }
                 } else {
@@ -117,7 +116,7 @@ struct FieldCourseDiagram: View {
                     }
                 }
             }
-            .frame(height: live ? (expanded ? 122 : 94) : 51)
+            .frame(height: live ? (expanded ? 130 : 101) : 51)
             if !live {
                 Text(legend).font(.caption.monospacedDigit()).foregroundStyle(DS.Colors.textSecondary)
             }

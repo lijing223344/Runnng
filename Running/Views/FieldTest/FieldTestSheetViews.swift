@@ -227,16 +227,16 @@ struct FieldTestPrintSheet: View {
     }
 
     private var columns: [PrintColumn] {
-        let name = PrintColumn(title: "field_test_col_name".localized, width: kind == .yoyoIR1 ? 98 : 132) { row, athletes in
+        let name = PrintColumn(title: "field_test_col_name".localized, width: kind == .yoyoIR1 ? 92 : 132) { row, athletes in
             row.flatMap { athletes[$0.athleteID]?.name } ?? ""
         }
         let number = PrintColumn(title: "field_test_col_number_short".localized, width: 46) { row, athletes in
             row.flatMap { athletes[$0.athleteID]?.number } ?? ""
         }
-        let result = PrintColumn(title: "export_col_result".localized, width: 76) { row, _ in
+        let result = PrintColumn(title: "export_col_result".localized, width: kind == .yoyoIR1 ? 64 : 76) { row, _ in
             row.map { FieldTestLook.headline($0.score) } ?? ""
         }
-        let distance = PrintColumn(title: "field_test_col_distance".localized + " (m)", width: 80) { row, _ in
+        let distance = PrintColumn(title: "field_test_col_distance".localized + " (m)", width: kind == .yoyoIR1 ? 68 : 80) { row, _ in
             row.map { FieldTestLook.distance($0.score.distance) } ?? ""
         }
         let speed = PrintColumn(title: "field_test_col_speed".localized + " (km/h)", width: 92) { row, _ in
@@ -251,7 +251,12 @@ struct FieldTestPrintSheet: View {
         }
         let note = PrintColumn(title: "print_sheet_note_col".localized, width: nil) { _, _ in "" }
         switch kind.family {
-        case .yoyo where kind == .yoyoIR1: return [name, number, result, distance, vo2, mas]
+        case .yoyo where kind == .yoyoIR1:
+            let estimate = PrintColumn(title: masTitle.localized + " (km/h · m/s)", width: 120) { row, _ in
+                guard let row, let kmh = FieldTestMarker.IR1Speed(row)?.estimatedMASKmh else { return "" }
+                return FieldTestLook.decimal(kmh) + " · " + FieldTestLook.decimal(kmh / 3.6)
+            }
+            return [name, number, result, distance, vo2, estimate]
         case .yoyo: return [name, number, result, distance, vo2, note]
         case .intermittentFitness, .shuttleBeep: return [name, number, result, speed, mas, note]
         }
@@ -259,7 +264,7 @@ struct FieldTestPrintSheet: View {
 
     private var footNote: String {
         switch kind.family {
-        case .yoyo where kind == .yoyoIR1: return "print_sheet_note_yoyo".localized + " " + "field_test_ir1_estimate".localized
+        case .yoyo where kind == .yoyoIR1: return "print_sheet_note_yoyo".localized + "\n" + "field_test_ir1_estimate".localized
         case .yoyo: return "print_sheet_note_yoyo".localized
         case .intermittentFitness: return "print_sheet_note_ift".localized
         case .shuttleBeep: return "print_sheet_note_srbt".localized

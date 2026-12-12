@@ -492,8 +492,9 @@ struct AthleteDetailView: View {
                         Text(FieldTestLook.dayAndTime(result.date))
                             .font(DS.Typo.meta)
                             .foregroundStyle(DS.Colors.textTertiary)
-                        if kind == .yoyoIR1, let estimate = FieldTestMarker.masMps(for: result) {
-                            Text("field_test_col_mas".localized + " " + FieldTestLook.decimal(estimate) + " m/s")
+                        if let speed = FieldTestMarker.IR1Speed(result)?.estimatedMASKmh {
+                            Text("field_test_col_mas".localized + " " + FieldTestLook.ir1MAS(speed))
+                                .lineLimit(2)
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(DS.Colors.textSecondary)
                         }

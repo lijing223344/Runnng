@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 @testable import Running
 
@@ -141,20 +142,66 @@ final class FieldTestStorageTests: XCTestCase {
     // MARK: Markers
 
     @MainActor
-    func testIR1DistanceEstimateRecomputesWithoutOverwritingMeasuredMAS() throws {
+    func testIR1InterpolatedEstimateRecomputesWithoutOverwritingMeasuredMAS() throws {
         let runner = Athlete(name: "Lee")
         let result = FieldTestResult(kind: .yoyoIR1, athleteID: runner.id, date: Date(),
                                      score: FieldTestProtocol.of(.yoyoIR1).score(completedSegments: 40))
-        XCTAssertEqual(try XCTUnwrap(FieldTestMarker.masMps(for: result)), 4.347444, accuracy: 1e-8)
+        XCTAssertEqual(result.score.levelShuttle, "17.5")
+        XCTAssertEqual(result.score.distance, 1600)
+        XCTAssertEqual(FieldTestMarker.IR1Speed(result)?.lastShuttleKmh, 16)
+        XCTAssertEqual(FieldTestMarker.IR1Speed(result)?.estimatedMASKmh, 15.8125)
+        XCTAssertEqual(try XCTUnwrap(FieldTestMarker.masMps(for: result)), 15.8125 / 3.6, accuracy: 1e-8)
         let corrected = try XCTUnwrap(result.adjustingSegments(by: 1))
-        XCTAssertEqual(try XCTUnwrap(FieldTestMarker.masMps(for: corrected)), 4.365694, accuracy: 1e-8)
-        XCTAssertTrue(FieldTestExport.csv(results: [result], athletes: [runner.id: runner]).contains("4.35"))
+        XCTAssertEqual(try XCTUnwrap(FieldTestMarker.masMps(for: corrected)), 15.875 / 3.6, accuracy: 1e-8)
+        let csv = FieldTestExport.csv(results: [result], athletes: [runner.id: runner])
+        XCTAssertTrue(csv.contains("17.5,1600,16,49.8,4.39,"))
+        XCTAssertTrue(csv.contains(",15.81"))
         let measured = runner.measuring(.mas, 5, at: Date.distantPast)
         XCTAssertEqual(FieldTestMarker.applying([result], to: [measured]).first?.speed(.mas), 5)
         for kind in [FieldTestKind.yoyoIR2, .yoyoIE1, .yoyoIE2] {
             let other = FieldTestResult(kind: kind, athleteID: runner.id, date: Date(), score: result.score)
             XCTAssertNil(FieldTestMarker.masMps(for: other))
         }
+    }
+
+    @MainActor
+    func testIR1PrintSheetWithOpeningAndInterpolatedScores() throws {
+        let test = FieldTestProtocol.of(.yoyoIR1)
+        let date = Date()
+        let runners = [Athlete(name: "A"), Athlete(name: "B"), Athlete(name: "C")]
+        let scores = zip(runners, [40, 35, 11]).map { athlete, completed in
+            FieldTestResult(kind: .yoyoIR1, athleteID: athlete.id, date: date, score: test.score(completedSegments: completed))
+        }
+        let roster = Dictionary(uniqueKeysWithValues: runners.map { ($0.id, $0) })
+        let data = try XCTUnwrap(FieldTestExport.pdf(kind: .yoyoIR1, date: date, results: scores, athletes: roster))
+        let provider = try XCTUnwrap(CGDataProvider(data: data as CFData))
+        let pdf = try XCTUnwrap(CGPDFDocument(provider))
+        XCTAssertEqual(pdf.numberOfPages, 1)
+        XCTAssertEqual(pdf.page(at: 1)?.getBoxRect(.mediaBox).width, 595)
+        let sample = XCTAttachment(data: data, uniformTypeIdentifier: "com.adobe.pdf")
+        sample.name = "IR1-1600m.pdf"
+        sample.lifetime = .keepAlways
+        add(sample)
+    }
+
+    func testIR1UsesPreviousLevelAndCompletesEveryEighthShuttle() throws {
+        let test = FieldTestProtocol.of(.yoyoIR1)
+        var result = FieldTestResult(kind: .yoyoIR1, athleteID: UUID(), date: Date(), score: .empty)
+        for completed in 0...test.segments.count {
+            result.score = test.score(completedSegments: completed)
+            if completed <= 11 {
+                XCTAssertNil(FieldTestMarker.masMps(for: result))
+            } else {
+                let speed = try XCTUnwrap(FieldTestMarker.IR1Speed(result))
+                XCTAssertEqual(speed.estimatedMASKmh, 14 + Double(completed - 11) / 16)
+                XCTAssertEqual(speed.lastShuttleKmh, 14.5 + Double((completed - 12) / 8) * 0.5)
+            }
+        }
+        result.score.levelShuttle = "17.1"
+        XCTAssertNil(FieldTestMarker.masMps(for: result))
+        result.score = test.score(completedSegments: 40)
+        result.score.distance = 1580
+        XCTAssertNil(FieldTestMarker.masMps(for: result))
     }
 
     func testMASFollowsTheHIITManualForEachTest() throws {

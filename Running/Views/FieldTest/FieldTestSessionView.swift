@@ -10,7 +10,7 @@ struct FieldTestSessionView: View {
 
     @Environment(\.dismiss) private var dismiss
     @StateObject private var audio: FieldTestAudioController
-    @StateObject private var model = FieldTestSessionModel()
+    @StateObject private var model: FieldTestSessionModel
     @State private var showsResults = false
     @State private var earlier: [FieldTestResult] = []
 
@@ -18,6 +18,11 @@ struct FieldTestSessionView: View {
         self.launch = launch
         self.returnsToGenerator = returnsToGenerator
         self.onSave = onSave
+        _model = StateObject(wrappedValue: {
+            let model = FieldTestSessionModel()
+            model.configure(kind: launch.kind, athletes: launch.athletes, beforeOut: launch.missesBeforeOut)
+            return model
+        }())
         // Without audio the clock is all there is, so UI tests may run it fast.
         let scale = AppRuntimeConfiguration.shouldDisableAudio() ? AppRuntimeConfiguration.fieldTestTimeScale() : 1
         _audio = StateObject(wrappedValue: FieldTestAudioController(
@@ -62,7 +67,6 @@ struct FieldTestSessionView: View {
             guard !showsResults, !holdsAudio else { return }
             holdsAudio = true
             SoundManager.shared.beginTrainingRuntimeSupport()
-            model.configure(protocol: audio.test, athletes: launch.athletes, beforeOut: launch.missesBeforeOut)
             earlier = StorageManager.shared.loadFieldTestResults()
             await audio.start()
         }
@@ -83,6 +87,10 @@ struct FieldTestLiveView: View {
     let onCancel: () -> Void
 
     @State var showsStopDialog = false
+    @State private var slowPreparation = false
+
+    private var waiting: Bool { audio.phase == .idle || audio.phase == .preparing }
+    private var canSkip: Bool { audio.phase == .preparing && slowPreparation }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var isPaused: Bool { audio.phase == .paused }
@@ -116,11 +124,14 @@ struct FieldTestLiveView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if audio.phase == .idle || audio.phase == .preparing {
-                preparing
-            } else {
-                live
-            }
+            live
+        }
+        // Stay on the course. Only a noticeable wait needs progress or a shortcut.
+        .task(id: audio.phase == .preparing) {
+            slowPreparation = false
+            guard audio.phase == .preparing else { return }
+            do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
+            slowPreparation = audio.phase == .preparing
         }
         // Above the controls, not over the readout: it now speaks at every exit.
         .overlay(alignment: .bottom) { toast.padding(.bottom, 92) }
@@ -147,55 +158,6 @@ struct FieldTestLiveView: View {
                 endSitting()
             }
         }
-    }
-
-    // MARK: Preparing
-
-    private var preparing: some View {
-        VStack(spacing: DS.Space.md) {
-            Text("field_test_live_preparing".localized)
-                .font(DS.Typo.cardTitle)
-                .foregroundStyle(DS.Colors.textPrimary)
-            Text("field_test_live_preparing_count".localized(with: audio.preparedSpeech, audio.speechTotal))
-                .font(DS.Typo.meta)
-                .foregroundStyle(DS.Colors.textTertiary)
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Rectangle().fill(DS.Colors.field)
-                    Rectangle()
-                        .fill(FieldTestLook.ink)
-                        .frame(width: audio.speechTotal > 0 ? proxy.size.width * Double(audio.preparedSpeech) / Double(audio.speechTotal) : 0)
-                }
-            }
-            .frame(height: 3)
-            // A way out as well as a shortcut: nothing else on this screen takes a tap.
-            Button { audio.skipSpeech() } label: {
-                Text("field_test_live_skip_voice".localized)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(DS.Colors.textPrimary)
-                    .padding(.horizontal, DS.Space.lg)
-                    .frame(height: 44)
-                    .background(
-                        RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                            .fill(DS.Colors.field)
-                    )
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("field_test_live_skip_voice")
-            // Called off: nothing has run yet, so there is nothing to score or save.
-            Button(action: onCancel) {
-                Text("field_test_live_cancel".localized)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(DS.Colors.textSecondary)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("field_test_live_cancel")
-        }
-        .padding(DS.Space.xxl)
-        .dsCard(color: DS.Colors.card, radius: DS.Radius.xl)
-        .padding(.horizontal, DS.Space.xxxl)
     }
 
     // MARK: Live
@@ -312,11 +274,11 @@ struct FieldTestLiveView: View {
                     .accessibilityIdentifier("field_test_course_live")
             }
 
-            if audio.isAudible == false, AppRuntimeConfiguration.shouldDisableAudio() == false {
+            if !waiting, audio.isAudible == false, AppRuntimeConfiguration.shouldDisableAudio() == false {
                 Text("field_test_live_no_audio".localized)
                     .font(DS.Typo.meta)
                     .foregroundStyle(DS.Colors.warning)
-            } else if audio.voiceDropped {
+            } else if !waiting, audio.voiceDropped {
                 Text("field_test_live_no_voice".localized)
                     .font(DS.Typo.meta)
                     .foregroundStyle(DS.Colors.warning)
@@ -362,7 +324,9 @@ struct FieldTestLiveView: View {
 
     private func phaseText(_ phase: FieldTestProgress.Phase) -> String {
         switch phase {
-        case .leadIn: return "field_start_instruction".localized
+        case .leadIn:
+            return canSkip ? "field_test_live_preparing_count".localized(with: audio.preparedSpeech, audio.speechTotal)
+                : "field_start_instruction".localized
         case .running: return "field_test_live_phase_running".localized
         case .resting: return "field_test_live_phase_rest".localized
         case .finished: return "field_test_live_phase_done".localized
@@ -563,24 +527,29 @@ struct FieldTestLiveView: View {
     private var controls: some View {
         HStack(spacing: DS.Space.md) {
             Button {
-                if isPaused { audio.resume() } else { audio.pause() }
+                if canSkip { audio.skipSpeech() }
+                else if isPaused { audio.resume() }
+                else { audio.pause() }
             } label: {
-                Label((isPaused ? "resume" : "pause").localized,
-                      systemImage: isPaused ? "play.fill" : "pause.fill")
+                Label((canSkip ? "field_test_live_skip_voice" : isPaused ? "resume" : "pause").localized,
+                      systemImage: canSkip ? "speaker.wave.1.fill" : isPaused ? "play.fill" : "pause.fill")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                     .foregroundStyle(DS.Colors.textPrimary)
                     .frame(maxWidth: .infinity)
                     .frame(height: 48)
                     .trainingControlSurface(highlighted: isPaused, accent: FieldTestLook.accent)
             }
-            .accessibilityIdentifier("field_test_live_pause")
+            .disabled(waiting && !canSkip)
+            .accessibilityIdentifier(canSkip ? "field_test_live_skip_voice" : "field_test_live_pause")
 
-            Button { stopTapped() } label: {
+            Button { waiting ? onCancel() : stopTapped() } label: {
                 Label("stop".localized, systemImage: "stop.fill")
                     .foregroundStyle(DS.Colors.error)
                     .frame(width: 110, height: 48)
                     .trainingStopSurface()
             }
-            .accessibilityIdentifier("field_test_live_stop")
+            .accessibilityIdentifier(waiting ? "field_test_live_cancel" : "field_test_live_stop")
         }
         .labelStyle(.titleAndIcon)
         .font(.system(size: 16, weight: .semibold))

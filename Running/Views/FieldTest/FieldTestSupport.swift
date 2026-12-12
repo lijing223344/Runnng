@@ -96,6 +96,10 @@ nonisolated enum FieldTestLook {
         (value > 0 ? "+" : value < 0 ? "−" : "") + decimal(abs(value), places: value.rounded() == value ? 0 : 1)
     }
 
+    static func ir1MAS(_ kmh: Double) -> String {
+        decimal(kmh) + " km/h · " + decimal(kmh / 3.6) + " m/s"
+    }
+
     /// The figure a result is read by, without a unit.
     static func headline(_ score: FieldTestScore) -> String {
         if let level = score.levelShuttle { return level }
@@ -323,17 +327,19 @@ enum FieldTestExport {
     /// UTF-8 with a byte-order mark so Excel opens Chinese names; one row per result, oldest first.
     static func csv(results: [FieldTestResult], athletes: [UUID: Athlete]) -> String {
         let time = Date.FormatStyle(time: .shortened).locale(LocalizationManager.shared.locale)
-        var lines = [
-            [
-                "export_col_date", "export_col_time", "export_col_test", "export_col_name", "export_col_number",
-                "export_col_result", "export_col_distance", "export_col_speed", "export_col_vo2max", "export_col_mas", "export_col_mas_source"
-            ].map { csvField($0.localized) }.joined(separator: ",")
+        let includesIR1 = results.contains { $0.kind == .yoyoIR1 }
+        var headers = [
+            "export_col_date", "export_col_time", "export_col_test", "export_col_name", "export_col_number",
+            "export_col_result", "export_col_distance", "export_col_speed", "export_col_vo2max", "export_col_mas", "export_col_mas_source"
         ]
+        if includesIR1 { headers.append("export_col_mas_kmh") }
+        var lines = [headers.map { csvField($0.localized) }.joined(separator: ",")]
         for result in results.sorted(by: { $0.date < $1.date }) {
             let athlete = athletes[result.athleteID]
             let mas = FieldTestMarker.masMps(for: result)
             let masType = result.kind.family == .shuttleBeep ? "export_mas_test" : "export_mas_estimate"
-            let row = [
+            let ir1 = FieldTestMarker.IR1Speed(result)
+            var row = [
                 dayFormatter.string(from: result.date),
                 time.format(result.date),
                 result.kind.nameKey.localized,
@@ -342,11 +348,15 @@ enum FieldTestExport {
                 FieldTestLook.headline(result.score),
                 // No thousands separator: a spreadsheet has to read it as a number.
                 String(Int(result.score.distance.rounded())),
-                result.score.finalSpeedKmh.map { FieldTestLook.speed($0) } ?? "",
+                (ir1?.lastShuttleKmh ?? result.score.finalSpeedKmh).map { FieldTestLook.speed($0) } ?? "",
                 result.score.vo2maxEstimate.map { FieldTestLook.decimal($0, places: 1) } ?? "",
                 mas.map { FieldTestLook.decimal($0) } ?? "",
-                mas == nil ? "" : masType.localized
+                mas == nil ? "" : (ir1 == nil ? masType : "export_mas_ir1").localized
             ]
+            if includesIR1 {
+                let kmh = ir1?.estimatedMASKmh ?? mas.map { $0 * 3.6 }
+                row.append(kmh.map { FieldTestLook.decimal($0) } ?? "")
+            }
             lines.append(row.map(csvField).joined(separator: ","))
         }
         return "\u{FEFF}" + lines.joined(separator: "\r\n") + "\r\n"

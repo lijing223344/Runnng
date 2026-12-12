@@ -1167,6 +1167,24 @@ final class RunningUITests: XCTestCase {
         XCTAssertTrue(app.buttons["field_test_start_button"].waitForExistence(timeout: 10))
     }
 
+    func testIR1ResultsDistinguishLastShuttleFromAdjustedSpeed() {
+        let app = launchApp(language: "zh-Hans", locale: "zh_CN", additionalArguments: [
+            "-ui_testing_seed_roster", "-ui_testing_open_field_tests", "-ui_testing_field_test_time_scale", "480"
+        ])
+        let start = app.buttons["field_test_start_button"]
+        XCTAssertTrue(waitUntil(timeout: 10) { start.exists && start.isEnabled })
+        start.tap()
+        // The last two scores are 23.8 (19 km/h) and 23.7 (18.9375 km/h).
+        let down = app.buttons["field_test_step_down_赵磊"]
+        XCTAssertTrue(down.waitForExistence(timeout: 15))
+        down.tap()
+        let speed = app.staticTexts.containing(NSPredicate(format: "label CONTAINS '18.94 km/h'")).firstMatch
+        XCTAssertTrue(speed.waitForExistence(timeout: 5))
+        XCTAssertTrue(speed.label.contains("末趟 19 km/h"))
+        XCTAssertTrue(speed.label.contains("5.26 m/s"))
+        captureReferenceScreenshot(name: "IR1-results")
+    }
+
     func testThirtyFifteenUsesTheFull28MetreRecording() throws {
         let app = launchApp(additionalArguments: ["-ui_testing_seed_roster", "-ui_testing_open_field_tests"])
         let start = app.buttons["field_test_start_button"]
@@ -1192,8 +1210,9 @@ final class RunningUITests: XCTestCase {
         start.tap()
         let pause = app.buttons["field_test_live_pause"]
         XCTAssertTrue(pause.waitForExistence(timeout: 15))
-        let skip = app.buttons["field_test_live_skip_voice"]
-        if skip.waitForExistence(timeout: 2) { skip.tap() }
+        XCTAssertTrue(pause.isEnabled)
+        XCTAssertFalse(app.buttons["field_test_live_skip_voice"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["field_test_course_live"].exists)
         XCTAssertTrue(waitUntil(timeout: 10) {
             app.staticTexts["field_test_live_rule"].label.contains("3 zones")
         })
@@ -1248,6 +1267,8 @@ final class RunningUITests: XCTestCase {
             let pause = app.buttons["field_test_live_pause"]
             XCTAssertTrue(pause.waitForExistence(timeout: 10))
             XCTAssertTrue(app.descendants(matching: .any)["field_test_course_live"].exists)
+            XCTAssertFalse(app.buttons["field_test_live_skip_voice"].exists)
+            captureReferenceScreenshot(name: name + "-countdown")
             XCTAssertTrue(waitUntil(timeout: 10) { app.staticTexts["field_test_live_phase"].label == "跑步中" })
             Thread.sleep(forTimeInterval: 1.2)
             captureReferenceScreenshot(name: name + "-running")

@@ -83,29 +83,39 @@ struct FieldTestResultsBody: View {
 
     private func row(_ result: FieldTestResult) -> some View {
         let athlete = athletes[result.athleteID]
-        return HStack(alignment: .center, spacing: DS.Space.sm) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: DS.Space.xs) {
-                    Text(athlete?.name ?? "—")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(DS.Colors.textPrimary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                    if let number = athlete?.number, !number.isEmpty {
-                        Text("#" + number)
-                            .font(DS.Typo.meta)
-                            .foregroundStyle(DS.Colors.textTertiary)
+        return VStack(alignment: .leading, spacing: DS.Space.xs) {
+            HStack(alignment: .center, spacing: DS.Space.sm) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: DS.Space.xs) {
+                        Text(athlete?.name ?? "—")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(DS.Colors.textPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                        if let number = athlete?.number, !number.isEmpty {
+                            Text("#" + number)
+                                .font(DS.Typo.meta)
+                                .foregroundStyle(DS.Colors.textTertiary)
+                        }
                     }
+                    Text(detailLine(result))
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(DS.Colors.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .layoutPriority(1)
                 }
-                Text(detailLine(result))
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(DS.Colors.textTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .layoutPriority(1)
+                .accessibilityElement(children: .combine)
+                Spacer(minLength: DS.Space.sm)
+                headline(result)
             }
-            .accessibilityElement(children: .combine)
-            Spacer(minLength: DS.Space.sm)
-            headline(result)
+            if let ir1 = FieldTestMarker.IR1Speed(result) {
+                let last = "field_test_ir1_last".localized + " " + FieldTestLook.speed(ir1.lastShuttleKmh) + " km/h"
+                let mas = ir1.estimatedMASKmh.map { "field_test_col_mas".localized + " " + FieldTestLook.ir1MAS($0) }
+                Text([last, mas].compactMap { $0 }.joined(separator: "    "))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(DS.Colors.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(.horizontal, DS.Space.lg)
         .padding(.vertical, DS.Space.sm + 2)
@@ -171,22 +181,20 @@ struct FieldTestResultsBody: View {
 
     private func figures(_ result: FieldTestResult) -> [(title: String, value: String)] {
         let metres = FieldTestLook.distance(result.score.distance) + " " + "field_test_unit_m".localized
-        let masTitle = kind.family == .shuttleBeep ? "field_test_col_mas_plain" : "field_test_col_mas"
-        let mas = FieldTestMarker.masMps(for: result).map { FieldTestLook.decimal($0) + " m/s" } ?? "—"
         switch kind.family {
         case .yoyo:
             let change = FieldTestReport.change(of: result, in: earlier)
             let changeText = change.map { FieldTestLook.signed($0) + " " + "field_test_unit_m".localized }
                 ?? "field_test_first_time".localized
             let vo2max = result.score.vo2maxEstimate.map { FieldTestLook.decimal($0, places: 1) } ?? "—"
-            var columns = [
+            return [
                 ("", metres),
-                ("field_test_col_change", changeText),
+                (change == nil ? "" : "field_test_col_change", changeText),
                 ("field_test_col_vo2max", vo2max)
             ]
-            if kind == .yoyoIR1 { columns.append((masTitle, mas)) }
-            return columns
         case .intermittentFitness, .shuttleBeep:
+            let masTitle = kind.family == .shuttleBeep ? "field_test_col_mas_plain" : "field_test_col_mas"
+            let mas = FieldTestMarker.masMps(for: result).map { FieldTestLook.decimal($0) + " m/s" } ?? "—"
             var columns = [(masTitle, mas)]
             if kind.family == .shuttleBeep {
                 columns.append(("field_test_col_shuttles", "\(result.score.completedSegments)"))

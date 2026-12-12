@@ -637,12 +637,10 @@
 "field_test_live_resting_ift" = "Return to the last line confirmed by a beep";
 "field_test_live_rest" = "%d s rest";
 "field_test_live_first_shuttle" = "The first shuttle is not done yet";
-"field_test_live_preparing" = "Preparing the voice";
-"field_test_live_preparing_count" = "Rendering %d of %d phrases · stays on device";
+"field_test_live_preparing_count" = "Preparing voice %d/%d";
 "field_test_live_no_audio" = "Audio could not start; this run keeps time only";
 "field_test_live_no_voice" = "Some calls are unavailable. Follow the tones.";
-"field_test_live_skip_voice" = "Start without the voice";
-"field_test_live_cancel" = "Cancel the test";
+"field_test_live_skip_voice" = "Start with tones";
 "field_test_stop_title" = "End the test?";
 "field_test_stop_message" = "%d athletes are still going.";
 "field_test_stop_score_rest" = "Score last runs and end";
@@ -879,7 +877,7 @@
 "field_test_recovery_mark" = "Rest";
 "field_test_level_label" = "Level";
 
-"field_test_ir1_estimate" = "MAS is estimated from IR1 distance. Individual error varies. Use a measured speed for prescribing training when available.";
+"field_test_ir1_estimate" = "IR1 MAS from the 14.5 km/h level onward uses the previous speed + 0.5 × shuttles completed in this level ÷ 8. Prefer measured MAS for training.";
 "export_col_mas_source" = "MAS type";
 
 "field_voice_app" = "Match app language";
@@ -921,3 +919,7 @@
 
 "export_mas_estimate" = "Estimated";
 "export_mas_test" = "Final completed stage";
+
+"field_test_ir1_last" = "Last shuttle";
+"export_mas_ir1" = "IR1 interpolated";
+"export_col_mas_kmh" = "MAS (km/h)";

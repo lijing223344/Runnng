@@ -290,21 +290,43 @@ nonisolated struct FieldTestResult: Codable, Identifiable, Equatable, Sendable {
 
 /// Speeds a test result implies for prescribing HIIT.
 nonisolated enum FieldTestMarker {
+    /// Keep the last shuttle's target separate from the interpolated IR1 result.
+    /// Kuipers as applied by Dupont (2010) and Akdoğan (2023), equation 1.
+    struct IR1Speed {
+        let lastShuttleKmh: Double
+        let estimatedMASKmh: Double?
+
+        init?(_ result: FieldTestResult) {
+            guard result.kind == .yoyoIR1 else { return nil }
+            let test = FieldTestProtocol.of(.yoyoIR1)
+            let score = result.score
+            guard (1...test.segments.count).contains(score.completedSegments) else { return nil }
+            let last = test.segments[score.completedSegments - 1]
+            guard score.distance == last.cumulativeDistance,
+                  score.levelShuttle == "\(last.stage.label).\(last.shuttleIndex)" else { return nil }
+            lastShuttleKmh = last.stage.speedKmh
+            // The irregular opening levels through 440 m have no eight-shuttle denominator.
+            guard last.stage.shuttles == 8, last.stageIndex > 0 else {
+                estimatedMASKmh = nil
+                return
+            }
+            let previous = test.stages[last.stageIndex - 1].speedKmh
+            let fraction = Double(last.shuttleIndex) / Double(last.stage.shuttles)
+            estimatedMASKmh = previous + (lastShuttleKmh - previous) * fraction
+        }
+    }
+
     /// Maximal aerobic speed in m/s, where the test supports one.
     ///
     ///   SRBT    the last stage passed is the MAS — the turn allowance is what
     ///           the HIIT Manual wants it for (p. 23).
     ///   30-15   assume MAS = IFT / 1.2 (HIIT Manual, original p. 29: "not
     ///           perfect, but good enough").
-    ///   IR1     distance regression in km, output in m/s (doi:10.1186/s40798-023-00619-y).
+    ///   IR1     field estimate from the completed fraction of the final level.
     /// An estimate stays on the result. It never replaces a measured roster speed.
     static func masMps(for result: FieldTestResult) -> Double? {
         if result.kind == .yoyoIR1 {
-            let score = result.score
-            guard score.levelShuttle != nil, score.distance > 0,
-                  score.distance <= FieldTestProtocol.of(.yoyoIR1).totalDistance,
-                  score.distance == Double(score.completedSegments) * 40 else { return nil }
-            return 0.456250 * (score.distance / 1_000) + 3.617444
+            return IR1Speed(result)?.estimatedMASKmh.map { $0 / 3.6 }
         }
         guard let speedKmh = result.score.finalSpeedKmh else { return nil }
         switch result.kind.family {
