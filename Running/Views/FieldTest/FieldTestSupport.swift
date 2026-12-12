@@ -326,11 +326,13 @@ enum FieldTestExport {
         var lines = [
             [
                 "export_col_date", "export_col_time", "export_col_test", "export_col_name", "export_col_number",
-                "export_col_result", "export_col_distance", "export_col_speed", "export_col_vo2max", "export_col_mas"
+                "export_col_result", "export_col_distance", "export_col_speed", "export_col_vo2max", "export_col_mas", "export_col_mas_source"
             ].map { csvField($0.localized) }.joined(separator: ",")
         ]
         for result in results.sorted(by: { $0.date < $1.date }) {
             let athlete = athletes[result.athleteID]
+            let mas = FieldTestMarker.masMps(for: result)
+            let masType = result.kind.family == .shuttleBeep ? "export_mas_test" : "export_mas_estimate"
             let row = [
                 dayFormatter.string(from: result.date),
                 time.format(result.date),
@@ -342,7 +344,8 @@ enum FieldTestExport {
                 String(Int(result.score.distance.rounded())),
                 result.score.finalSpeedKmh.map { FieldTestLook.speed($0) } ?? "",
                 result.score.vo2maxEstimate.map { FieldTestLook.decimal($0, places: 1) } ?? "",
-                FieldTestMarker.masMps(for: result).map { FieldTestLook.decimal($0) } ?? ""
+                mas.map { FieldTestLook.decimal($0) } ?? "",
+                mas == nil ? "" : masType.localized
             ]
             lines.append(row.map(csvField).joined(separator: ","))
         }

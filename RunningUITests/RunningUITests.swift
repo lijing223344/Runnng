@@ -1207,6 +1207,24 @@ final class RunningUITests: XCTestCase {
         XCTAssertTrue(drop.waitForExistence(timeout: 5))
     }
 
+    func testFieldVoiceLanguageIsIndependentAndPreviewNeedsNoRoster() {
+        let app = launchApp(language: "zh-Hans", locale: "zh_CN", additionalArguments: ["-ui_testing_open_field_tests"])
+        let voice = app.buttons["field_test_voice_toggle"]
+        let preview = app.buttons["field_preview"]
+        XCTAssertTrue(voice.waitForExistence(timeout: 8))
+        for _ in 0..<3 where !voice.isHittable { app.swipeUp() }
+        voice.tap()
+        let english = app.buttons["English"]
+        XCTAssertTrue(english.waitForExistence(timeout: 4))
+        english.tap()
+        XCTAssertTrue(waitUntil(timeout: 4) { (voice.value as? String) == "English" })
+        XCTAssertTrue(preview.isEnabled)
+        XCTAssertFalse(app.buttons["field_test_start_button"].isEnabled)
+        voice.tap()
+        app.buttons["仅提示音"].tap()
+        XCTAssertTrue(waitUntil(timeout: 4) { (voice.value as? String) == "仅提示音" })
+    }
+
     func testChineseFieldCourseFollowsTheSelectedTrack() throws {
         for isIFT in [false, true] {
             let app = launchApp(language: "zh-Hans", locale: "zh_CN", additionalArguments: [
@@ -1271,14 +1289,27 @@ final class RunningUITests: XCTestCase {
         app.buttons["pace_add_plan_toolbar_button"].tap()
         let start = app.buttons["pace_cue_start_row"]
         XCTAssertTrue(start.waitForExistence(timeout: 6))
-        for _ in 0..<5 where !start.isHittable { app.swipeUp() }
+        // A safe-area inset can sit above a ScrollView row XCTest still reports as hittable.
+        for _ in 0..<6 {
+            if start.isHittable && start.frame.maxY < app.frame.maxY - 105 { break }
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.72))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.30)))
+        }
+        XCTAssertLessThan(start.frame.maxY, app.frame.maxY - 105)
         start.tap()
         let track = app.buttons["sound_palette_row_trackStart"]
-        XCTAssertTrue(track.waitForExistence(timeout: 6))
+        let coach = app.buttons["sound_palette_row_coachStart"]
+        XCTAssertTrue(coach.waitForExistence(timeout: 6))
+        XCTAssertTrue(coach.isSelected)
+        let indoor = app.buttons["sound_preview_arenaSplit"]
+        for _ in 0..<3 where !indoor.isHittable { app.swipeUp() }
+        indoor.tap()
+        XCTAssertTrue(coach.isSelected)
+        for _ in 0..<5 where !track.exists || !track.isHittable { app.swipeUp() }
         track.tap()
         XCTAssertTrue(track.isSelected)
         let preview = app.buttons["sound_preview_woodStart"]
-        for _ in 0..<3 where !preview.isHittable { app.swipeUp() }
+        for _ in 0..<4 where !preview.exists || !preview.isHittable { app.swipeUp() }
         preview.tap()
         XCTAssertTrue(track.isSelected)
         XCTAssertFalse(app.buttons["sound_palette_row_woodStart"].isSelected)

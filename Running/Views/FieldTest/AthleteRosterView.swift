@@ -488,11 +488,18 @@ struct AthleteDetailView: View {
 
             ForEach(Array(sittings.enumerated()), id: \.offset) { index, result in
                 HStack(spacing: DS.Space.md) {
-                    Text(FieldTestLook.dayAndTime(result.date))
-                        .font(DS.Typo.meta)
-                        .foregroundStyle(DS.Colors.textTertiary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(FieldTestLook.dayAndTime(result.date))
+                            .font(DS.Typo.meta)
+                            .foregroundStyle(DS.Colors.textTertiary)
+                        if kind == .yoyoIR1, let estimate = FieldTestMarker.masMps(for: result) {
+                            Text("field_test_col_mas".localized + " " + FieldTestLook.decimal(estimate) + " m/s")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(DS.Colors.textSecondary)
+                        }
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     Spacer(minLength: DS.Space.sm)
                     Text(changeText(result))
                         .font(.system(size: 12, design: .monospaced))

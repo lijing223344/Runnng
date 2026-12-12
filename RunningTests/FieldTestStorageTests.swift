@@ -140,6 +140,23 @@ final class FieldTestStorageTests: XCTestCase {
 
     // MARK: Markers
 
+    @MainActor
+    func testIR1DistanceEstimateRecomputesWithoutOverwritingMeasuredMAS() throws {
+        let runner = Athlete(name: "Lee")
+        let result = FieldTestResult(kind: .yoyoIR1, athleteID: runner.id, date: Date(),
+                                     score: FieldTestProtocol.of(.yoyoIR1).score(completedSegments: 40))
+        XCTAssertEqual(try XCTUnwrap(FieldTestMarker.masMps(for: result)), 4.347444, accuracy: 1e-8)
+        let corrected = try XCTUnwrap(result.adjustingSegments(by: 1))
+        XCTAssertEqual(try XCTUnwrap(FieldTestMarker.masMps(for: corrected)), 4.365694, accuracy: 1e-8)
+        XCTAssertTrue(FieldTestExport.csv(results: [result], athletes: [runner.id: runner]).contains("4.35"))
+        let measured = runner.measuring(.mas, 5, at: Date.distantPast)
+        XCTAssertEqual(FieldTestMarker.applying([result], to: [measured]).first?.speed(.mas), 5)
+        for kind in [FieldTestKind.yoyoIR2, .yoyoIE1, .yoyoIE2] {
+            let other = FieldTestResult(kind: kind, athleteID: runner.id, date: Date(), score: result.score)
+            XCTAssertNil(FieldTestMarker.masMps(for: other))
+        }
+    }
+
     func testMASFollowsTheHIITManualForEachTest() throws {
         let athleteID = UUID()
         let ift = FieldTestResult(kind: .ift28m, athleteID: athleteID, date: Date(), score: speedScore(18))

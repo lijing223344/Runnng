@@ -40,14 +40,15 @@ struct FieldCourseDiagram: View {
         VStack(spacing: 2) {
             Canvas { context, size in
                 let y = size.height - 25
-                let pad: CGFloat = expanded ? 34 : (ift ? 22 : 30)
+                let pad: CGFloat = expanded ? 41 : 30
                 let start: CGFloat = recovery > 0 ? max(93, size.width * 0.26) : pad
+                let walkEnd: CGFloat = expanded ? 33 : 24
                 let finish = size.width - pad
                 let width = finish - start
                 let lane = CGRect(x: 0, y: y - 23, width: size.width, height: 30)
                 context.fill(Path(roundedRect: lane, cornerRadius: 7), with: .color(ink.opacity(0.075)))
                 func x(_ location: Double) -> CGFloat {
-                    location < 0 ? start + CGFloat(location * 20 / recovery) * (start - 24) : start + width * location
+                    location < 0 ? start + CGFloat(location * 20 / recovery) * (start - walkEnd) : start + width * location
                 }
                 func stroke(_ a: CGPoint, _ b: CGPoint, _ color: Color, _ thickness: CGFloat, dashed: Bool = false) {
                     var path = Path()
@@ -73,7 +74,7 @@ struct FieldCourseDiagram: View {
                     }
                     post(0.5, "B", .secondary)
                 } else if recovery > 0 {
-                    stroke(CGPoint(x: 24, y: y), CGPoint(x: start, y: y), DS.Colors.rest, 1.5, dashed: true)
+                    stroke(CGPoint(x: walkEnd, y: y), CGPoint(x: start, y: y), DS.Colors.rest, 1.5, dashed: true)
                     post(-recovery / 20, recoveryLabel, DS.Colors.rest)
                 }
                 stroke(CGPoint(x: start, y: y), CGPoint(x: finish, y: y), ink.opacity(0.44), 1.5)
@@ -92,11 +93,13 @@ struct FieldCourseDiagram: View {
                     } else {
                         let walking = reading.phase == .resting
                         let speed = test.segments[reading.segmentIndex].stage.speedKmh
-                        let frequency = walking ? 0.95 : min(2, 1.05 + speed * 0.041)
-                        let phase = reading.elapsedInPhase * frequency * 2 * .pi
-                        Self.drawRunner(&context, foot: CGPoint(x: point, y: y), heading: marker.heading,
-                                        phase: phase, moving: marker.moving, walking: walking, ink: ink,
-                                        scale: expanded ? 1.55 : 1)
+                        let scale: CGFloat = expanded ? 1.68 : 1.16
+                        let distance = abs(x(marker.target) - x(marker.legStart)) / scale
+                        let stride = RunnerStride(fraction: marker.legFraction, seconds: marker.legDuration,
+                                                  distance: distance, speed: speed, walking: walking, moving: marker.moving,
+                                                  turnsAtStart: !ift || marker.legStart != 0.5,
+                                                  turnsAtEnd: !ift || marker.target != 0.5)
+                        stride.draw(&context, foot: CGPoint(x: point, y: y), heading: marker.heading, ink: ink, scale: scale)
                     }
                 } else {
                     let origin = x(marker.position)
@@ -114,7 +117,7 @@ struct FieldCourseDiagram: View {
                     }
                 }
             }
-            .frame(height: live ? (expanded ? 108 : 75) : 51)
+            .frame(height: live ? (expanded ? 122 : 94) : 51)
             if !live {
                 Text(legend).font(.caption.monospacedDigit()).foregroundStyle(DS.Colors.textSecondary)
             }
@@ -122,45 +125,5 @@ struct FieldCourseDiagram: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("field_test_court".localized)
         .accessibilityValue([left, right, legend].joined(separator: ", "))
-    }
-
-    /// Side view with the opposite arm and knee moving together. Joint angles
-    /// come from elapsed time, so missed frames cannot move the finish time.
-    private static func drawRunner(_ context: inout GraphicsContext, foot: CGPoint, heading: CGFloat,
-                                   phase: Double, moving: Bool, walking: Bool, ink: Color, scale: CGFloat) {
-        let swing: CGFloat = moving ? (walking ? 0.41 : 0.78) : 0
-        let bounce: CGFloat = moving ? (walking ? 0.7 : 1.45) * cos(2 * phase) : 0
-        context.translateBy(x: foot.x, y: foot.y)
-        context.scaleBy(x: heading * scale, y: scale)
-        context.fill(Path(ellipseIn: CGRect(x: -12, y: -1.5, width: 24, height: 3)), with: .color(.black.opacity(0.35)))
-        let hip = CGPoint(x: 0, y: -20 - bounce)
-        let shoulder = CGPoint(x: moving && !walking ? 4 : 1, y: hip.y - 13)
-        func joint(_ pivot: CGPoint, _ angle: CGFloat, _ length: CGFloat) -> CGPoint {
-            CGPoint(x: pivot.x + sin(angle) * length, y: pivot.y + cos(angle) * length)
-        }
-        func limb(_ points: [CGPoint], _ color: Color, _ thickness: CGFloat) {
-            var path = Path()
-            path.addLines(points)
-            context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: thickness, lineCap: .round, lineJoin: .round))
-        }
-        for side: CGFloat in [-1, 1] {
-            let stride = swing * side * sin(phase)
-            let bend = moving ? swing * max(0, -side * cos(phase)) : 0
-            let knee = joint(hip, 0.20 + stride + 0.65 * bend, 10)
-            let ankle = joint(knee, -0.23 + stride - 1.22 * bend, 10)
-            let elbow = joint(shoulder, -0.63 - stride, 8)
-            let hand = joint(elbow, (walking ? 0.54 : 1.20) - stride, 8)
-            let color = side < 0 ? ink.opacity(0.59) : ink
-            limb([hip, knee, ankle], color, 4)
-            limb([ankle, CGPoint(x: ankle.x + 4, y: ankle.y)], .white, 2.6)
-            if side < 0 {
-                limb([shoulder, elbow, hand], color, 3.3)
-                limb([hip, shoulder], ink, 7.8)
-                context.fill(Path(ellipseIn: CGRect(x: shoulder.x - 2.7, y: shoulder.y - 12, width: 8.5, height: 8.5)),
-                             with: .color(.white))
-            } else {
-                limb([shoulder, elbow, hand], .white, 3)
-            }
-        }
     }
 }

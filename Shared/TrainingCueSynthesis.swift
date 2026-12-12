@@ -3,7 +3,7 @@ import AVFoundation
 /// Deterministic mono cues, rendered once into the device's playback format.
 /// All offsets are measured from the event, never from the previous note's end.
 nonisolated enum TrainingCueSynthesis {
-    private enum Voice { case pulse, bell, horn, block }
+    private enum Voice { case pulse, bell, horn, block, coach, arena }
 
     private struct Note {
         let offset: Double
@@ -21,6 +21,15 @@ nonisolated enum TrainingCueSynthesis {
 
     private static func score(_ type: SoundType) -> (Voice, [Note])? {
         switch type {
+        case .coachStart: return (.coach, [Note(0, 2880, 0.54)])
+        case .coachSplit: return (.coach, [Note(0, 3080, 0.125)])
+        case .coachRest: return (.coach, [Note(0, 2720, 0.138), Note(0.225, 2720, 0.138)])
+        case .coachFinish:
+            return (.coach, [Note(0, 2820, 0.104), Note(0.166, 2820, 0.104), Note(0.332, 2820, 0.37)])
+        case .arenaStart: return (.arena, [Note(0, 1920, 0.405)])
+        case .arenaSplit: return (.arena, [Note(0, 2150, 0.108)])
+        case .arenaRest: return (.arena, [Note(0, 2120, 0.14), Note(0.215, 1660, 0.22)])
+        case .arenaFinish: return (.arena, [Note(0, 1810, 0.255), Note(0.352, 1810, 0.341)])
         case .startTriad: return (.pulse, [Note(0, 740, 0.085, 0.88), Note(0.095, 1110, 0.215)])
         case .splitTick: return (.pulse, [Note(0, 1568, 0.040), Note(0.064, 1568, 0.040)])
         case .restBell: return (.bell, [Note(0, 554, 0.54)])
@@ -64,25 +73,44 @@ nonisolated enum TrainingCueSynthesis {
                 let edge = ramp * ramp * (3 - 2 * ramp)
                 let value: Double
                 switch voice {
+                case .coach, .arena:
+                    // Air pressure rises quickly, then drifts down at release.
+                    // Integrate pitch into phase, without changing the event onset.
+                    let tau = 2 * Double.pi
+                    let releaseTime = max(0, t - note.length + 0.034)
+                    let pressure = t - 0.0007 * (1 - exp(-t / 0.008)) - 0.95 * releaseTime * releaseTime
+                    let pitch = tau * note.hz * pressure + 0.18 * sin(tau * 26 * t) + 0.05 * sin(tau * 79 * t)
+                    if voice == .coach {
+                        // Three close resonances beat naturally, without a noise layer.
+                        let body = sin(pitch) + 0.34 * sin(pitch + tau * 49 * t)
+                            + 0.19 * sin(pitch - tau * 87 * t + 0.7)
+                        value = tanh(1.55 * body) * (0.95 + 0.05 * cos(tau * 32 * t))
+                    } else {
+                        let body = sin(pitch) + 0.23 * sin(2 * pitch + 0.5) + 0.14 * sin(pitch + tau * 34 * t)
+                        value = tanh(1.35 * body)
+                    }
                 case .pulse:
                     value = sin(phase) + 0.19 * sin(3 * phase) + 0.06 * sin(5 * phase)
                 case .bell:
-                    value = sin(phase) * exp(-5.8 * t) + 0.48 * sin(2.01 * phase) * exp(-9 * t)
+                    value = sin(phase) * exp(-3.6 * t) + 0.48 * sin(2.01 * phase) * exp(-6 * t)
                         + 0.29 * sin(3.76 * phase) * exp(-19 * t)
                 case .horn:
                     let body = sin(phase) + 0.32 * sin(2 * phase) + 0.15 * sin(3 * phase)
                     value = body * (0.91 + 0.09 * cos(2 * .pi * 18 * t))
                 case .block:
                     let decay = t / note.length
-                    value = sin(phase) * exp(-4 * decay) + 0.55 * sin(1.53 * phase) * exp(-7 * decay)
+                    value = sin(phase) * exp(-2.9 * decay) + 0.55 * sin(1.53 * phase) * exp(-5 * decay)
                         + 0.28 * sin(2.68 * phase) * exp(-16 * decay)
                 }
-                samples[i] = Float(value * edge * note.gain)
+                // Retain a percussive attack while lifting the quieter body.
+                let shaped = voice == .block || voice == .bell ? tanh(2.6 * value) : value
+                samples[i] = Float(shaped * edge * note.gain)
                 peak = max(peak, abs(samples[i]))
             }
         }
         guard peak > 0 else { return nil }
-        let scale = 0.88 / peak
+        let level: Float = voice == .coach || voice == .arena ? 0.92 : 0.88
+        let scale = level / peak
         for i in 0..<count { samples[i] *= scale }
         return buffer
     }

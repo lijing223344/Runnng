@@ -357,10 +357,6 @@ struct PaceRunSetupView: View {
         var newGroup = PaceRunGroup()
         newGroup.sortOrder = training.groups.count
         newGroup.colorHex = GroupColor.allCases[training.groups.count % GroupColor.allCases.count].rawValue
-        // Distinct cue per moment: go, split, finish — never the same blast twice.
-        newGroup.startSound = .startTriad
-        newGroup.segmentSound = .splitTick
-        newGroup.endSound = .finishArpeggio
         editingGroup = newGroup
     }
 
@@ -509,9 +505,6 @@ struct PaceRunSetupView: View {
         var defaultGroup = PaceRunGroup()
         defaultGroup.sortOrder = 0
         defaultGroup.colorHex = GroupColor.allCases[0].rawValue
-        defaultGroup.startSound = .startTriad
-        defaultGroup.segmentSound = .splitTick
-        defaultGroup.endSound = .finishArpeggio
         training = PaceRunTraining(
             groups: [defaultGroup],
             countdownSeconds: max(1, training.countdownSeconds)

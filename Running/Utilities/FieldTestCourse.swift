@@ -7,9 +7,15 @@ nonisolated struct FieldTestCourse {
     var target: Double
     var heading: Double
     var moving: Bool
+    var legStart: Double
+    var legFraction: Double
+    var legDuration: TimeInterval
 
-    private init(from: Double, to: Double, fraction: Double, moving: Bool = true) {
+    private init(from: Double, to: Double, fraction: Double, duration: Double, moving: Bool = true) {
         let fraction = min(1, max(0, fraction))
+        legStart = from
+        legFraction = fraction
+        legDuration = duration
         position = from + (to - from) * fraction
         target = to
         heading = to >= from ? 1 : -1
@@ -34,15 +40,15 @@ nonisolated struct FieldTestCourse {
             if progress.phase == .resting {
                 let far = -recoveryDistance(for: test.kind) / 20
                 let fraction = 2 * progress.elapsedInPhase / segment.rest
-                return fraction < 1 ? Self(from: 0, to: far, fraction: fraction)
-                    : Self(from: far, to: 0, fraction: fraction - 1)
+                return fraction < 1 ? Self(from: 0, to: far, fraction: fraction, duration: segment.rest / 2)
+                    : Self(from: far, to: 0, fraction: fraction - 1, duration: segment.rest / 2)
             }
             let turn = segment.turnOffset ?? segment.duration / 2
-            return elapsed < turn ? Self(from: 0, to: 1, fraction: elapsed / turn, moving: running)
-                : Self(from: 1, to: 0, fraction: (elapsed - turn) / (segment.duration - turn), moving: running)
+            return elapsed < turn ? Self(from: 0, to: 1, fraction: elapsed / turn, duration: turn, moving: running)
+                : Self(from: 1, to: 0, fraction: (elapsed - turn) / (segment.duration - turn), duration: segment.duration - turn, moving: running)
         case .shuttleBeep:
             let start = Double(index % 2)
-            return Self(from: start, to: 1 - start, fraction: elapsed / segment.duration, moving: running)
+            return Self(from: start, to: 1 - start, fraction: elapsed / segment.duration, duration: segment.duration, moving: running)
         case .intermittentFitness:
             let stage = segment.stage
             let times = stage.lineTimes
@@ -51,15 +57,15 @@ nonisolated struct FieldTestCourse {
             let start = line(at: stage.courseOrigin + leg)
             let end = line(at: stage.courseOrigin + leg + 1)
             if leg < times.count {
-                return Self(from: start, to: end, fraction: (elapsed - prior) / (times[leg] - prior), moving: running)
+                return Self(from: start, to: end, fraction: (elapsed - prior) / (times[leg] - prior), duration: times[leg] - prior, moving: running)
             }
             // The chord stops a partial length. Estimate only that length;
             // it must not produce another line hit or alter the score.
             let seconds = test.kind.iftCourtLength * 1.8 / stage.speedKmh + (end == 0.5 ? 1 : 0)
-            let partial = Self(from: start, to: end, fraction: min(0.98, (elapsed - prior) / seconds), moving: running)
+            let partial = Self(from: start, to: end, fraction: min(0.98, (elapsed - prior) / seconds), duration: seconds, moving: running)
             guard progress.phase == .resting, index + 1 < test.segments.count else { return partial }
             let next = line(at: test.segments[index + 1].stage.courseOrigin)
-            return Self(from: partial.position, to: next, fraction: progress.elapsedInPhase / segment.rest)
+            return Self(from: partial.position, to: next, fraction: progress.elapsedInPhase / segment.rest, duration: segment.rest)
         }
     }
 

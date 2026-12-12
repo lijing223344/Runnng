@@ -393,9 +393,6 @@ struct IntervalTrainingSetupView: View {
         var g = IntervalGroup()
         g.sortOrder = training.groups.count
         g.colorHex = GroupColor.allCases[training.groups.count % GroupColor.allCases.count].rawValue
-        g.startSound = .startTriad
-        g.restSound = .restBell
-        g.endSound = .finishArpeggio
         editingGroup = g
     }
 
@@ -554,9 +551,6 @@ struct IntervalTrainingSetupView: View {
         var defaultGroup = IntervalGroup()
         defaultGroup.sortOrder = 0
         defaultGroup.colorHex = GroupColor.allCases[0].rawValue
-        defaultGroup.startSound = .startTriad
-        defaultGroup.restSound = .restBell
-        defaultGroup.endSound = .finishArpeggio
         training = IntervalTraining(
             groups: [defaultGroup],
             countdownSeconds: max(1, training.countdownSeconds)

@@ -640,7 +640,7 @@
 "field_test_live_preparing" = "Preparing the voice";
 "field_test_live_preparing_count" = "Rendering %d of %d phrases · stays on device";
 "field_test_live_no_audio" = "Audio could not start; this run keeps time only";
-"field_test_live_no_voice" = "The voice could not be prepared; this run plays tones only";
+"field_test_live_no_voice" = "Some calls are unavailable. Follow the tones.";
 "field_test_live_skip_voice" = "Start without the voice";
 "field_test_live_cancel" = "Cancel the test";
 "field_test_stop_title" = "End the test?";
@@ -839,8 +839,8 @@
 "hit_fresh_banner_one" = "%@ · %d athlete%@";
 "field_test_saved_one" = "Result saved";
 "hit_invalid_distance" = "Check speeds, shuttle count and time losses. Each shuttle must cover at least 1 m and each repetition at most 100 km.";
-"field_test_ift_intro_b" = "Thirty fifteen. Start at B toward C.";
-"field_test_ift_intro_a" = "Thirty fifteen. Start at A toward B.";
+"field_test_ift_intro_b" = "Thirty fifteen. B to C on the beep.";
+"field_test_ift_intro_a" = "Thirty fifteen. A to B on the beep.";
 "field_test_ift_start_b" = "Start at B toward C";
 "field_test_ift_start_a" = "Start at A toward B";
 "sound_track_start" = "Start · Long pulse";
@@ -878,3 +878,46 @@
 "field_test_out" = "Out";
 "field_test_recovery_mark" = "Rest";
 "field_test_level_label" = "Level";
+
+"field_test_ir1_estimate" = "MAS is estimated from IR1 distance. Individual error varies. Use a measured speed for prescribing training when available.";
+"export_col_mas_source" = "MAS type";
+
+"field_voice_app" = "Match app language";
+"field_voice_language" = "Announcement language";
+"field_voice_tones" = "Tones only";
+"field_preview" = "Preview start";
+"field_preview_stop" = "Stop preview";
+"field_preview_count" = "Intro · 3 2 1 · Start tone";
+"field_start_instruction" = "After the count, start on the beep";
+"field_test_intro_yoyo_ir1" = "Yo-Yo recovery one. Start on the beep.";
+"field_test_intro_yoyo_ir2" = "Yo-Yo recovery two. Start on the beep.";
+"field_test_intro_yoyo_ie1" = "Yo-Yo endurance one. Start on the beep.";
+"field_test_intro_yoyo_ie2" = "Yo-Yo endurance two. Start on the beep.";
+"field_test_intro_shuttle" = "%@ metre shuttles. Start on the beep.";
+"field_test_count_3" = "Three";
+"field_test_count_2" = "Two";
+"field_test_count_1" = "One";
+
+"sound_coach_start" = "Start · Long whistle";
+"sound_coach_split" = "Split · Short whistle";
+"sound_coach_rest" = "Rest · Two short whistles";
+"sound_coach_finish" = "Finish · Two short, one long";
+"sound_arena_start" = "Start · Low whistle";
+"sound_arena_split" = "Rep · Dry chirp";
+"sound_arena_rest" = "Rest · Falling pair";
+"sound_arena_finish" = "Finish · Two long calls";
+
+"sound_hint_coach_start" = "Sustained signal for outdoor starts";
+"sound_hint_coach_split" = "A single short cue for close splits";
+"sound_hint_coach_rest" = "Two equal blasts to ease off";
+"sound_hint_coach_finish" = "The long final blast marks the end";
+"sound_hint_arena_start" = "Lower register for close groups";
+"sound_hint_arena_split" = "Tight release for reps and rhythm";
+"sound_hint_arena_rest" = "Descending calls mark the rest period";
+"sound_hint_arena_finish" = "Two sustained calls to stop the group";
+
+"sound_group_coach" = "Outdoor coach whistles";
+"sound_group_arena" = "Indoor low whistles";
+
+"export_mas_estimate" = "Estimated";
+"export_mas_test" = "Final completed stage";

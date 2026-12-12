@@ -227,7 +227,7 @@ struct FieldTestPrintSheet: View {
     }
 
     private var columns: [PrintColumn] {
-        let name = PrintColumn(title: "field_test_col_name".localized, width: 132) { row, athletes in
+        let name = PrintColumn(title: "field_test_col_name".localized, width: kind == .yoyoIR1 ? 98 : 132) { row, athletes in
             row.flatMap { athletes[$0.athleteID]?.name } ?? ""
         }
         let number = PrintColumn(title: "field_test_col_number_short".localized, width: 46) { row, athletes in
@@ -245,13 +245,13 @@ struct FieldTestPrintSheet: View {
         let vo2 = PrintColumn(title: "field_test_col_vo2max".localized, width: 72) { row, _ in
             row.flatMap { $0.score.vo2maxEstimate.map { FieldTestLook.decimal($0, places: 1) } } ?? ""
         }
-        // The 30-15 only implies a MAS; the beep test measures it.
-        let masTitle = (kind.family == .intermittentFitness ? "field_test_col_mas" : "field_test_col_mas_plain").localized
-        let mas = PrintColumn(title: masTitle + " (m/s)", width: 94) { row, _ in
+        let masTitle = kind.family == .shuttleBeep ? "field_test_col_mas_plain" : "field_test_col_mas"
+        let mas = PrintColumn(title: masTitle.localized + " (m/s)", width: 94) { row, _ in
             row.flatMap { FieldTestMarker.masMps(for: $0).map { FieldTestLook.decimal($0) } } ?? ""
         }
         let note = PrintColumn(title: "print_sheet_note_col".localized, width: nil) { _, _ in "" }
         switch kind.family {
+        case .yoyo where kind == .yoyoIR1: return [name, number, result, distance, vo2, mas]
         case .yoyo: return [name, number, result, distance, vo2, note]
         case .intermittentFitness, .shuttleBeep: return [name, number, result, speed, mas, note]
         }
@@ -259,6 +259,7 @@ struct FieldTestPrintSheet: View {
 
     private var footNote: String {
         switch kind.family {
+        case .yoyo where kind == .yoyoIR1: return "print_sheet_note_yoyo".localized + " " + "field_test_ir1_estimate".localized
         case .yoyo: return "print_sheet_note_yoyo".localized
         case .intermittentFitness: return "print_sheet_note_ift".localized
         case .shuttleBeep: return "print_sheet_note_srbt".localized

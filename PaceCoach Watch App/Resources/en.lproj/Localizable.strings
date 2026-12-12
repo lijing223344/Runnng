@@ -261,3 +261,12 @@
 "sound_split_tick" = "Split · Double tick";
 "sound_rest_bell" = "Rest · Bell";
 "sound_finish_arpeggio" = "Finish · Descending trio";
+
+"sound_coach_start" = "Start · Long whistle";
+"sound_coach_split" = "Split · Short whistle";
+"sound_coach_rest" = "Rest · Two short whistles";
+"sound_coach_finish" = "Finish · Two short, one long";
+"sound_arena_start" = "Start · Low whistle";
+"sound_arena_split" = "Rep · Dry chirp";
+"sound_arena_rest" = "Rest · Falling pair";
+"sound_arena_finish" = "Finish · Two long calls";

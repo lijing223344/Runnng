@@ -96,7 +96,7 @@ nonisolated struct FieldTestCue: Hashable, Sendable {
         case speech(Speech)
 
         nonisolated enum Speech: Hashable, Sendable {
-            case intro, level(String), speed(Double), finished
+            case intro, level(String), speed(Double), countIn(Int), finished
             /// The speed in a word or two, for a level whose first shuttle is too short for the phrase.
             case quickSpeed(Double)
             case line(FieldTestIFTTable.Line)
@@ -170,13 +170,11 @@ nonisolated struct FieldTestProtocol: Hashable, Sendable {
 
     // MARK: Building
 
-    /// Before the start tone: the test is named, then the first level or speed is
-    /// called, then a moment of silence. No tones: the official recordings open
-    /// with speech and the start tone, and a call must never cover a tone.
+    /// All instructions and the spoken count-in fit before the unchanged start signal.
     static let leadInSeconds: TimeInterval = 10
-    private static let introUntil: TimeInterval = -5.8
-    private static let firstCallFrom: TimeInterval = -5.2
-    private static let firstCallUntil: TimeInterval = -1.2
+    private static let introUntil: TimeInterval = -6.05
+    private static let firstCallFrom: TimeInterval = -5.9
+    private static let firstCallUntil: TimeInterval = -3.15
 
     private init(of kind: FieldTestKind) {
         let lead = Self.leadInSeconds
@@ -339,9 +337,11 @@ nonisolated struct FieldTestProtocol: Hashable, Sendable {
     }
 
     private static func addLeadIn(into cues: inout [FieldTestCue], leadIn: TimeInterval) {
-        // The name gets 4 s and the first call another 4; each is measured to take
-        // under 3.7 s in either language, so neither runs over the next.
-        cues.append(.speech(.intro, from: -leadIn + 0.4, until: introUntil))
+        cues.append(.speech(.intro, from: -leadIn + 0.32, until: introUntil))
+        for number in [3, 2, 1] {
+            let start = -Double(number)
+            cues.append(.speech(.countIn(number), from: start, until: start + 0.82))
+        }
     }
 
     private static func addFinish(into cues: inout [FieldTestCue], at time: TimeInterval) {

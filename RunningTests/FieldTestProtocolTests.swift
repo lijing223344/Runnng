@@ -253,22 +253,25 @@ final class FieldTestProtocolTests: XCTestCase {
         XCTAssertEqual(finished.score.levelShuttle, "23.8")
     }
 
-    /// Before the start tone: the name, then the first level or speed, then a
-    /// second of silence. Nothing but speech, and no call over another or a tone.
+    /// All instructions precede the three spoken seconds and the original start tone.
     func testLeadInNamesTheTestAndCallsTheFirstSpeedWithoutCoveringATone() {
         for kind in FieldTestKind.allCases {
             let test = FieldTestProtocol.of(kind)
             XCTAssertEqual(tones(test).filter { $0.time < 0 }.count, 0, "\(kind)")
             let calls = test.cues.filter { $0.time < 0 }.sorted { $0.time < $1.time }
-            XCTAssertEqual(calls.count, 2, "\(kind)")
-            guard calls.count == 2, let nameEnd = calls[0].deadline, let callEnd = calls[1].deadline else { return XCTFail("\(kind)") }
+            XCTAssertEqual(calls.count, 5, "\(kind)")
+            guard calls.count == 5, let nameEnd = calls[0].deadline, let callEnd = calls[1].deadline else { return XCTFail("\(kind)") }
             XCTAssertEqual(calls[0].kind, .speech(.intro), "\(kind)")
             XCTAssertLessThanOrEqual(nameEnd, calls[1].time, "\(kind): the first call waits for the name")
-            XCTAssertLessThanOrEqual(callEnd, -1.2, "\(kind): a second of silence before the start tone")
             XCTAssertGreaterThanOrEqual(calls[0].time, -test.leadIn, "\(kind)")
-            // Each window is 4 s; a name or a call takes under 3.7 s in either language.
-            XCTAssertEqual(nameEnd - calls[0].time, 3.8, accuracy: 1e-9, "\(kind)")
-            XCTAssertEqual(callEnd - calls[1].time, 4.0, accuracy: 1e-9, "\(kind)")
+            XCTAssertLessThan(callEnd, -3)
+            let count = Array(calls.suffix(3))
+            XCTAssertEqual(count.map(\.kind), [3, 2, 1].map { .speech(.countIn($0)) })
+            let planned = FieldTestSchedule.plan(count, from: -10) { _ in 0.4 }
+            XCTAssertEqual(planned.map(\.start), [-3, -2, -1])
+            XCTAssertEqual(FieldTestSchedule.plan(count, from: -1.9) { _ in 0.3 }.map(\.start), [-1])
+            XCTAssertTrue(FieldTestSchedule.plan(count, from: -10) { _ in 0.96 }.isEmpty)
+            XCTAssertEqual(tones(test).first?.time, 0)
             switch kind.family {
             case .yoyo:
                 guard case .speech(.level(let label)) = calls[1].kind else { return XCTFail("\(kind)") }

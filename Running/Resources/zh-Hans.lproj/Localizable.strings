@@ -641,7 +641,7 @@
 "field_test_live_preparing" = "正在准备语音";
 "field_test_live_preparing_count" = "合成 %d / %d 条播报 · 不联网";
 "field_test_live_no_audio" = "音频没能启动，本次只走计时";
-"field_test_live_no_voice" = "语音没能合成，本次只播提示音";
+"field_test_live_no_voice" = "部分语音不可用，请跟随提示音";
 "field_test_live_skip_voice" = "不等语音，直接开始";
 "field_test_live_cancel" = "取消测试";
 "field_test_stop_title" = "结束测试？";
@@ -841,8 +841,8 @@
 "hit_fresh_banner_one" = "%@ · %d 人%@";
 "field_test_saved_one" = "已保存 1 条成绩";
 "hit_invalid_distance" = "请检查速度、折返次数和起步转身耗时。每段至少 1 米，每趟最多 100 公里。";
-"field_test_ift_intro_b" = "三十十五测试。从 B 线向 C 线跑。";
-"field_test_ift_intro_a" = "三十十五测试。从 A 线向 B 线跑。";
+"field_test_ift_intro_b" = "三十十五。听音从 B 跑向 C。";
+"field_test_ift_intro_a" = "三十十五。听音从 A 跑向 B。";
 "field_test_ift_start_b" = "B 线起跑，朝 C 线";
 "field_test_ift_start_a" = "A 线起跑，朝 B 线";
 "sound_track_start" = "出发 · 长脉冲";
@@ -880,3 +880,46 @@
 "field_test_out" = "去程";
 "field_test_recovery_mark" = "恢复";
 "field_test_level_label" = "等级";
+
+"field_test_ir1_estimate" = "MAS 根据 IR1 完成距离估算，个体误差可能较大。训练配速优先采用实测值。";
+"export_col_mas_source" = "MAS 类型";
+
+"field_voice_app" = "跟随应用语言";
+"field_voice_language" = "播报语言";
+"field_voice_tones" = "仅提示音";
+"field_preview" = "试听开场";
+"field_preview_stop" = "停止试听";
+"field_preview_count" = "说明 · 3 2 1 · 起跑音";
+"field_start_instruction" = "倒数结束，听到起跑音再出发";
+"field_test_intro_yoyo_ir1" = "悠悠恢复一级。听提示音出发。";
+"field_test_intro_yoyo_ir2" = "悠悠恢复二级。听提示音出发。";
+"field_test_intro_yoyo_ie1" = "悠悠耐力一级。听提示音出发。";
+"field_test_intro_yoyo_ie2" = "悠悠耐力二级。听提示音出发。";
+"field_test_intro_shuttle" = "%@米折返跑。听提示音出发。";
+"field_test_count_3" = "三";
+"field_test_count_2" = "二";
+"field_test_count_1" = "一";
+
+"sound_coach_start" = "开跑 · 长哨";
+"sound_coach_split" = "分段 · 短哨";
+"sound_coach_rest" = "恢复 · 双短哨";
+"sound_coach_finish" = "结束 · 短短长";
+"sound_arena_start" = "出发 · 厚声单哨";
+"sound_arena_split" = "计次 · 干脆短音";
+"sound_arena_rest" = "间歇 · 高低双音";
+"sound_arena_finish" = "结束 · 双长音";
+
+"sound_hint_coach_start" = "持续单哨，适合室外集体出发";
+"sound_hint_coach_split" = "短促清晰，适合密集分段";
+"sound_hint_coach_rest" = "两声等长，提示减速恢复";
+"sound_hint_coach_finish" = "末声拉长，区别于组间恢复";
+"sound_hint_arena_start" = "音调较低，适合近场带队";
+"sound_hint_arena_split" = "收尾干净，适合节奏和计次";
+"sound_hint_arena_rest" = "由高到低，提示切换到间歇";
+"sound_hint_arena_finish" = "两段长音，适合全组停止";
+
+"sound_group_coach" = "户外教练哨";
+"sound_group_arena" = "场馆低音哨";
+
+"export_mas_estimate" = "估算";
+"export_mas_test" = "测试末级";

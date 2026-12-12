@@ -296,9 +296,16 @@ nonisolated enum FieldTestMarker {
     ///           the HIIT Manual wants it for (p. 23).
     ///   30-15   assume MAS = IFT / 1.2 (HIIT Manual, original p. 29: "not
     ///           perfect, but good enough").
-    ///   Yo-Yo   nil. The manual drops Yo-Yo speeds for prescription because
-    ///           the error of a regression from distance is too large.
+    ///   IR1     distance regression in km, output in m/s (doi:10.1186/s40798-023-00619-y).
+    /// An estimate stays on the result. It never replaces a measured roster speed.
     static func masMps(for result: FieldTestResult) -> Double? {
+        if result.kind == .yoyoIR1 {
+            let score = result.score
+            guard score.levelShuttle != nil, score.distance > 0,
+                  score.distance <= FieldTestProtocol.of(.yoyoIR1).totalDistance,
+                  score.distance == Double(score.completedSegments) * 40 else { return nil }
+            return 0.456250 * (score.distance / 1_000) + 3.617444
+        }
         guard let speedKmh = result.score.finalSpeedKmh else { return nil }
         switch result.kind.family {
         case .shuttleBeep: return speedKmh / 3.6
@@ -373,11 +380,23 @@ extension FieldTestFamily {
 
 // MARK: - Field test setup
 
-/// What the setup screen opens with, so a coach who always runs the same test
-/// starts in one tap.
+/// Resolve speech independently from the interface, retaining the old automatic default.
+nonisolated enum FieldVoiceLanguage: String, CaseIterable, Codable, Sendable {
+    case app, mandarin, english
+
+    func resolved(appLanguage: String) -> String {
+        switch self {
+        case .app: return appLanguage.hasPrefix("zh") ? "zh" : "en"
+        case .mandarin: return "zh"
+        case .english: return "en"
+        }
+    }
+}
+
 nonisolated struct FieldTestSettings: Codable, Equatable, Sendable {
     var lastKind: FieldTestKind
     var voiceEnabled: Bool
+    var voiceLanguage: FieldVoiceLanguage = .app
     /// Missed lines that end an athlete, by family. The HIIT Manual sets three
     /// warnings for the beep test and says the coach may do otherwise — so the
     /// rule is the coach's, kept per family. Anything not in here is the default.
@@ -405,7 +424,7 @@ nonisolated struct FieldTestSettings: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case lastKind
-        case voiceEnabled
+        case voiceEnabled, voiceLanguage
         case missesBeforeOut
     }
 
@@ -413,6 +432,7 @@ nonisolated struct FieldTestSettings: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         lastKind = try c.decodeIfPresent(FieldTestKind.self, forKey: .lastKind) ?? .yoyoIR1
         voiceEnabled = try c.decodeIfPresent(Bool.self, forKey: .voiceEnabled) ?? true
+        voiceLanguage = try c.decodeIfPresent(FieldVoiceLanguage.self, forKey: .voiceLanguage) ?? .app
         // Settings saved before the rule could be changed simply have no entry.
         missesBeforeOut = try c.decodeIfPresent([String: Int].self, forKey: .missesBeforeOut) ?? [:]
     }

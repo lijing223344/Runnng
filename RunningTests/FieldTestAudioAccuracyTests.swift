@@ -60,7 +60,8 @@ final class FieldTestAudioAccuracyTests: XCTestCase {
             let family = kind.family
             let lengths: (FieldTestCue.Kind.Speech) -> TimeInterval = { speech in
                 switch speech {
-                case .intro: return 3.7
+                case .intro: return 3.5
+                case .countIn: return 0.55
                 case .level: return 1.7
                 case .speed: return 2.85
                 case .line: return 2.8

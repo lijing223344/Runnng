@@ -8,6 +8,7 @@ struct FieldTestSessionLaunch: Identifiable {
     var kind: FieldTestKind
     var athletes: [Athlete]
     var speaks = true
+    var language = "en"
     var classicYoYo = true
     /// The rule the coach set for this test: missed lines that end an athlete.
     var missesBeforeOut = FieldTestSettings.defaultMissesBeforeOut(.yoyo)
@@ -31,6 +32,8 @@ struct FieldTestSetupView: View {
     /// Everyone already on the roster when the screen first loaded; anyone added after joins the selection.
     @State private var known: Set<UUID> = []
     @State private var session: FieldTestSessionLaunch?
+    @State private var preview: FieldTestAudioController?
+    @State private var previewTask: Task<Void, Never>?
     @State private var toast: String?
 
     /// `startingWith` opens on that test in place of the last one run.
@@ -106,6 +109,9 @@ struct FieldTestSetupView: View {
             }
         }
         .onAppear(perform: reloadAthletes)
+        .onDisappear { stopPreview() }
+        .onChange(of: kind) { _, _ in stopPreview() }
+        .onChange(of: classicYoYo) { _, _ in stopPreview() }
         .overlay(alignment: .top) { toastView }
     }
 
@@ -312,7 +318,7 @@ struct FieldTestSetupView: View {
 
     // MARK: Options
 
-    private var optionsRow: some View {
+    @ViewBuilder private var optionsRow: some View {
         HStack(alignment: .center, spacing: DS.Space.md) {
             VStack(alignment: .leading, spacing: DS.Space.xxs) {
                 Text("field_test_start_speed".localized)
@@ -323,31 +329,102 @@ struct FieldTestSetupView: View {
                     .foregroundStyle(DS.Colors.textPrimary)
             }
             Spacer(minLength: DS.Space.sm)
-            Button {
-                settings.voiceEnabled.toggle()
-                StorageManager.shared.saveFieldTestSettings(settings)
+            Menu {
+                ForEach(FieldVoiceLanguage.allCases, id: \.self) { language in
+                    Button {
+                        stopPreview()
+                        settings.voiceEnabled = true
+                        settings.voiceLanguage = language
+                        storage.saveFieldTestSettings(settings)
+                    } label: {
+                        Label(voiceLabel(language), systemImage: settings.voiceEnabled && settings.voiceLanguage == language ? "checkmark" : "waveform")
+                    }
+                    .accessibilityIdentifier("field_voice_" + language.rawValue)
+                }
+                Button {
+                    stopPreview()
+                    settings.voiceEnabled = false
+                    storage.saveFieldTestSettings(settings)
+                } label: {
+                    Label("field_voice_tones".localized, systemImage: settings.voiceEnabled ? "speaker.wave.2" : "checkmark")
+                }
+                .accessibilityIdentifier("field_voice_tones")
             } label: {
-                Text((settings.voiceEnabled ? "field_test_voice_on" : "field_test_voice_off").localized)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(settings.voiceEnabled ? DS.Colors.textPrimary : DS.Colors.textSecondary)
-                    .lineLimit(1)
-                    .padding(.horizontal, DS.Space.md)
-                    .frame(height: 36)
-                    .background(
-                        RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                            .fill(settings.voiceEnabled ? DS.Colors.field : DS.Colors.card)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                            .stroke(settings.voiceEnabled ? DS.Colors.border : DS.Colors.borderLight, lineWidth: 1)
-                    )
-                    .contentShape(Rectangle())
+                HStack(spacing: 5) {
+                    Image(systemName: settings.voiceEnabled ? "waveform" : "speaker.wave.2")
+                    Text(settings.voiceEnabled ? (voiceCode == "zh" ? "普通话" : "English") : "field_voice_tones".localized)
+                    Image(systemName: "chevron.down").font(.caption2)
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(DS.Colors.textPrimary)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 44)
+                .background(DS.Colors.field, in: RoundedRectangle(cornerRadius: DS.Radius.md))
             }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(settings.voiceEnabled ? .isSelected : [])
+            .accessibilityLabel("field_voice_language".localized)
+            .accessibilityValue(settings.voiceEnabled ? voiceLabel(settings.voiceLanguage) : "field_voice_tones".localized)
             .accessibilityIdentifier("field_test_voice_toggle")
         }
         .padding(.horizontal, DS.Space.xs)
+        Button {
+            if preview != nil { stopPreview() } else { playPreview() }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: preview == nil ? "play.circle.fill" : "stop.circle.fill")
+                    .font(.title3)
+                Text((preview == nil ? "field_preview" : "field_preview_stop").localized)
+                    .font(.subheadline.weight(.medium))
+                Spacer(minLength: 6)
+                Text((settings.voiceEnabled ? "field_preview_count" : "field_voice_tones").localized)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(DS.Colors.textSecondary)
+            }
+            .foregroundStyle(FieldTestLook.ink)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .background(DS.Colors.card, in: RoundedRectangle(cornerRadius: DS.Radius.md))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("field_preview")
+    }
+
+    private var voiceCode: String {
+        settings.voiceLanguage.resolved(appLanguage: LocalizationManager.shared.locale.language.languageCode?.identifier ?? "en")
+    }
+
+    private func voiceLabel(_ language: FieldVoiceLanguage) -> String {
+        switch language {
+        case .app: return "field_voice_app".localized
+        case .mandarin: return "普通话"
+        case .english: return "English"
+        }
+    }
+
+    private func playPreview() {
+        let player = FieldTestAudioController(test: .of(kind), language: voiceCode, speaks: settings.voiceEnabled,
+                                              classicYoYo: classicYoYo, preview: true, sound: .shared)
+        preview = player
+        previewTask = Task { @MainActor in
+            guard !Task.isCancelled else { return }
+            await player.start()
+            guard !Task.isCancelled else { return }
+            if !player.isAudible || player.voiceDropped {
+                toast = (player.isAudible ? "field_test_live_no_voice" : "field_test_live_no_audio").localized
+                if !player.isAudible { try? await Task.sleep(for: .seconds(2)) }
+            }
+            while !Task.isCancelled, player.isAudible, player.phase == .running, player.currentTime < 1 {
+                try? await Task.sleep(for: .milliseconds(80))
+            }
+            if preview === player { stopPreview() }
+        }
+    }
+
+    private func stopPreview() {
+        previewTask?.cancel()
+        previewTask = nil
+        preview?.stop()
+        preview = nil
+        toast = nil
     }
 
     private var firstLevel: String {
@@ -438,11 +515,13 @@ struct FieldTestSetupView: View {
 
     private func start() {
         guard !participants.isEmpty else { return }
+        stopPreview()
         var next = settings
         next.lastKind = kind
         settings = next
         StorageManager.shared.saveFieldTestSettings(next)
-        session = FieldTestSessionLaunch(kind: kind, athletes: participants, speaks: settings.voiceEnabled, classicYoYo: classicYoYo,
+        session = FieldTestSessionLaunch(kind: kind, athletes: participants, speaks: settings.voiceEnabled,
+                                         language: voiceCode, classicYoYo: classicYoYo,
                                          missesBeforeOut: settings.missesBeforeOut(for: family))
     }
 

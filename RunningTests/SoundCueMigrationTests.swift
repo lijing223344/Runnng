@@ -77,13 +77,13 @@ final class SoundCueMigrationTests: XCTestCase {
 
     func testDefaultGroupUsesDistinctCues() {
         let group = PaceRunGroup()
-        XCTAssertEqual(group.startSound, .startTriad)
-        XCTAssertEqual(group.segmentSound, .splitTick)
-        XCTAssertEqual(group.endSound, .finishArpeggio)
+        XCTAssertEqual(group.startSound, .coachStart)
+        XCTAssertEqual(group.segmentSound, .coachSplit)
+        XCTAssertEqual(group.endSound, .coachFinish)
 
         let interval = IntervalGroup()
-        XCTAssertEqual(interval.startSound, .startTriad)
-        XCTAssertEqual(interval.restSound, .restBell)
-        XCTAssertEqual(interval.endSound, .finishArpeggio)
+        XCTAssertEqual(interval.startSound, .coachStart)
+        XCTAssertEqual(interval.restSound, .coachRest)
+        XCTAssertEqual(interval.endSound, .coachFinish)
     }
 }

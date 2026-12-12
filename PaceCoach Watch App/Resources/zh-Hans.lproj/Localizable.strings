@@ -261,3 +261,12 @@
 "sound_split_tick" = "分段 · 双响";
 "sound_rest_bell" = "休息 · 场铃";
 "sound_finish_arpeggio" = "结束 · 三声下行";
+
+"sound_coach_start" = "开跑 · 长哨";
+"sound_coach_split" = "分段 · 短哨";
+"sound_coach_rest" = "恢复 · 双短哨";
+"sound_coach_finish" = "结束 · 短短长";
+"sound_arena_start" = "出发 · 厚声单哨";
+"sound_arena_split" = "计次 · 干脆短音";
+"sound_arena_rest" = "间歇 · 高低双音";
+"sound_arena_finish" = "结束 · 双长音";

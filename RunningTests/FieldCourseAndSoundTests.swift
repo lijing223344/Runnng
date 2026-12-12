@@ -6,7 +6,7 @@ final class FieldCourseAndSoundTests: XCTestCase {
     func testCueBankIsCompleteDistinctAndSafeAtBothMixerRates() throws {
         XCTAssertEqual(Set(SoundType.paletteOrder), Set(SoundType.allCases))
         XCTAssertEqual(SoundType.paletteOrder.count, SoundType.allCases.count)
-        XCTAssertEqual(SoundType.synthesizedCases.count, 12)
+        XCTAssertEqual(SoundType.synthesizedCases.count, 20)
         for rate in [44_100.0, 48_000.0] {
             let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1))
             var unique = Set<Data>()
@@ -20,10 +20,44 @@ final class FieldCourseAndSoundTests: XCTestCase {
                 XCTAssertTrue(samples.allSatisfy(\.isFinite))
                 XCTAssertEqual(samples.first, 0)
                 XCTAssertEqual(samples.last, 0)
-                XCTAssertEqual(samples.map(abs).max() ?? 0, 0.88, accuracy: 0.001)
+                let whistle = (SoundType.coachCases + SoundType.arenaCases).contains(type)
+                XCTAssertEqual(samples.map(abs).max() ?? 0, whistle ? 0.92 : 0.88, accuracy: 0.001)
+                if whistle {
+                    let rms = sqrt(samples.reduce(0.0) { $0 + Double($1 * $1) } / Double(frames))
+                    XCTAssertGreaterThan(rms, 0.44, type.rawValue)
+                    XCTAssertLessThan(rms, 0.79, type.rawValue)
+                }
                 XCTAssertLessThanOrEqual(Double(frames) / rate, 0.71)
                 XCTAssertTrue(unique.insert(Data(bytes: channel, count: frames * 4)).inserted)
             }
+        }
+    }
+
+    func testRunnerPlantsWithoutSlidingAndHasAFlightPhaseOnlyWhileRunning() {
+        for walking in [true, false] {
+            let seconds = walking ? 5.0 : 4.5
+            let distance = walking ? 67.0 : 230.0
+            func pose(_ fraction: Double) -> RunnerStride {
+                RunnerStride(fraction: fraction, seconds: seconds, distance: distance,
+                             speed: 16, walking: walking, moving: true)
+            }
+            var flight = false
+            var previous = pose(0)
+            for i in 1...1000 {
+                let now = pose(Double(i) / 1000)
+                if !now.near.planted && !now.far.planted { flight = true }
+                for (foot, last) in [(now.near, previous.near), (now.far, previous.far)] {
+                    XCTAssertLessThanOrEqual(foot.ankle.y, -1.59)
+                    XCTAssertGreaterThan(foot.knee.x, foot.ankle.x / 2 - 0.01)
+                    XCTAssertEqual(hypot(foot.knee.x, foot.knee.y - now.hip.y), 11, accuracy: 0.001)
+                    if foot.planted && last.planted {
+                        XCTAssertEqual(foot.ankle.x - last.ankle.x, -distance / 1000, accuracy: 1e-8)
+                    }
+                }
+                previous = now
+            }
+            XCTAssertNotEqual(flight, walking)
+            XCTAssertTrue(pose(1).near.planted)
         }
     }
 

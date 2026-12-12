@@ -20,9 +20,8 @@ struct FieldTestSessionView: View {
         self.onSave = onSave
         // Without audio the clock is all there is, so UI tests may run it fast.
         let scale = AppRuntimeConfiguration.shouldDisableAudio() ? AppRuntimeConfiguration.fieldTestTimeScale() : 1
-        let language = LocalizationManager.shared.locale.language.languageCode?.identifier ?? "en"
         _audio = StateObject(wrappedValue: FieldTestAudioController(
-            test: .of(launch.kind), language: language, timeScale: scale,
+            test: .of(launch.kind), language: launch.language, timeScale: scale,
             speaks: launch.speaks, classicYoYo: launch.classicYoYo, sound: .shared
         ))
     }
@@ -85,6 +84,7 @@ struct FieldTestLiveView: View {
 
     @State var showsStopDialog = false
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var isPaused: Bool { audio.phase == .paused }
     private var acceptsTaps: Bool { audio.phase == .running || audio.phase == .paused }
 
@@ -247,6 +247,8 @@ struct FieldTestLiveView: View {
                         .minimumScaleFactor(0.8)
                     Text(phaseText(progress.phase))
                         .font(DS.Typo.meta)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .foregroundStyle(progress.phase == .resting ? DS.Colors.rest : FieldTestLook.ink)
                         .accessibilityIdentifier("field_test_live_phase")
                 }
@@ -305,8 +307,10 @@ struct FieldTestLiveView: View {
                 ring(readout, side: wide ? 168 : 96)
             }
 
-            FieldCourseDiagram(test: audio.test, progress: progress, expanded: wide)
-                .accessibilityIdentifier("field_test_course_live")
+            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: isPaused || progress.phase == .leadIn || reduceMotion)) { _ in
+                FieldCourseDiagram(test: audio.test, progress: audio.test.progress(at: audio.currentTime), expanded: wide)
+                    .accessibilityIdentifier("field_test_course_live")
+            }
 
             if audio.isAudible == false, AppRuntimeConfiguration.shouldDisableAudio() == false {
                 Text("field_test_live_no_audio".localized)
@@ -337,7 +341,7 @@ struct FieldTestLiveView: View {
                 .stroke(FieldTestLook.ink, style: StrokeStyle(lineWidth: line, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             VStack(spacing: 0) {
-                Text(FieldTestLook.seconds(readout.remaining))
+                Text(audio.progress.phase == .leadIn ? String(Int(ceil(readout.remaining))) : FieldTestLook.seconds(readout.remaining))
                     .font(.system(size: side > 120 ? 40 : 22, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(DS.Colors.textPrimary)
@@ -358,7 +362,7 @@ struct FieldTestLiveView: View {
 
     private func phaseText(_ phase: FieldTestProgress.Phase) -> String {
         switch phase {
-        case .leadIn: return "field_test_live_phase_lead_in".localized
+        case .leadIn: return "field_start_instruction".localized
         case .running: return "field_test_live_phase_running".localized
         case .resting: return "field_test_live_phase_rest".localized
         case .finished: return "field_test_live_phase_done".localized

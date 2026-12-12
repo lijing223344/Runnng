@@ -49,6 +49,11 @@ nonisolated enum FieldTestSchedule {
                 let duration = speechDuration(speech)
                 // Never let a long voice or a late resume obscure a pacing signal.
                 guard duration > 0, max(cue.time, time) + duration <= deadline + 1e-9 else { continue }
+                // The count is an onset, not a deadline. Never say "two" late after a pause.
+                if case .countIn = speech {
+                    if time <= cue.time { planned.append(Planned(cue: cue, start: cue.time)) }
+                    continue
+                }
                 let start = max(cue.time, deadline - duration, time)
                 planned.append(Planned(cue: cue, start: start))
             case .beep, .levelStart, .shuttleStart, .stageEnd, .finished, .countdown:
@@ -278,18 +283,27 @@ nonisolated enum FieldTestTones {
 // MARK: - Speech
 
 enum FieldTestSpeechText {
-    static func text(for speech: FieldTestCue.Kind.Speech, kind: FieldTestKind) -> String {
+    static func text(for speech: FieldTestCue.Kind.Speech, kind: FieldTestKind, language: String = "en") -> String {
+        let code = language.hasPrefix("zh") ? "zh-Hans" : "en"
+        let voiceBundle = Bundle.main.path(forResource: code, ofType: "lproj").flatMap(Bundle.init(path:))
+        func phrase(_ key: String, _ value: String = "") -> String {
+            let format = (voiceBundle ?? .main).localizedString(forKey: key, value: nil, table: "Localizable")
+            return String(format: format, value)
+        }
         switch speech {
         case .intro:
-            if kind.family == .intermittentFitness {
-                return (kind == .ift28m10 ? "field_test_ift_intro_b" : "field_test_ift_intro_a").localized
+            switch kind.family {
+            case .intermittentFitness: return phrase(kind == .ift28m10 ? "field_test_ift_intro_b" : "field_test_ift_intro_a")
+            case .yoyo: return phrase("field_test_intro_" + kind.rawValue)
+            case .shuttleBeep: return phrase("field_test_intro_shuttle", speedText(kind.beepTest.length))
             }
-            return kind.nameKey.localized
-        case .line(let line): return String(format: "field_test_ift_line".localized, line.rawValue)
-        case .level(let label): return String(format: "field_test_speech_level".localized, label)
-        case .speed(let speed): return String(format: "field_test_speech_speed".localized, speedText(speed))
-        case .quickSpeed(let speed): return String(format: "field_test_speech_speed_quick".localized, speedText(speed))
-        case .finished: return "field_test_speech_finished".localized
+        case .countIn(let number):
+            return phrase("field_test_count_" + String(number))
+        case .line(let line): return phrase("field_test_ift_line", line.rawValue)
+        case .level(let label): return phrase("field_test_speech_level", label)
+        case .speed(let speed): return phrase("field_test_speech_speed", speedText(speed))
+        case .quickSpeed(let speed): return phrase("field_test_speech_speed_quick", speedText(speed))
+        case .finished: return phrase("field_test_speech_finished")
         }
     }
 
@@ -320,7 +334,9 @@ nonisolated final class FieldTestSpeechRenderer {
 
     // The synthesizer hands its buffers over on one of its own queues.
     private nonisolated final class ChunkBox {
-        var chunks: [AVAudioPCMBuffer] = []
+        var source: AVAudioFormat?
+        var bytes = Data()
+        var invalid = false
         var ended = false
     }
 
@@ -347,7 +363,7 @@ nonisolated final class FieldTestSpeechRenderer {
 
         func resume(returning outcome: Outcome) {
             lock.lock()
-            if finished {
+            if finished || early != nil {
                 lock.unlock()
             } else if let pending {
                 finished = true
@@ -371,16 +387,21 @@ nonisolated final class FieldTestSpeechRenderer {
         self.target = target
         // Match the spoken language before comparing quality. A premium
         // Cantonese voice should not override Mandarin for Simplified Chinese.
-        let locale = language == "zh" ? "zh-CN" : (language == "en" ? "en-US" : language)
-        let installed = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == locale }
-        voice = installed.max { $0.quality.rawValue < $1.quality.rawValue }
-            ?? AVSpeechSynthesisVoice(language: locale)
+        let locale = language.hasPrefix("zh") ? "zh-CN" : (language == "en" ? "en-US" : language)
+        let standard = AVSpeechSynthesisVoice(language: locale)
+        // Prefer the system default over other standard voices, including effects.
+        let installed = AVSpeechSynthesisVoice.speechVoices().filter {
+            $0.language == locale && $0.quality.rawValue > AVSpeechSynthesisVoiceQuality.default.rawValue
+                && !$0.voiceTraits.contains(.isPersonalVoice) && !$0.voiceTraits.contains(.isNoveltyVoice)
+        }
+        voice = installed.max { $0.quality.rawValue < $1.quality.rawValue } ?? standard
     }
 
-    func render(_ text: String) async -> Outcome {
+    func render(_ text: String, rate: Float = 1) async -> Outcome {
+        guard let voice else { return .silent }
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = voice
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.92
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * rate
         let box = ChunkBox()
         let target = target
         let once = Once()
@@ -397,19 +418,31 @@ nonisolated final class FieldTestSpeechRenderer {
                 // repeated. Append audio only and complete the phrase once.
                 guard !box.ended else { return }
                 if let buffer = buffer as? AVAudioPCMBuffer, buffer.frameLength > 0 {
-                    box.chunks.append(buffer)
+                    // Copy only valid PCM frames while the synthesizer owns this callback.
+                    // Some voices finish with a single zero frame.
+                    let format = buffer.format
+                    let size = Int(buffer.frameLength) * Int(format.streamDescription.pointee.mBytesPerFrame)
+                    guard format.channelCount == 1, box.source == nil || box.source == format,
+                          let bytes = buffer.audioBufferList.pointee.mBuffers.mData,
+                          size > 0, size <= buffer.audioBufferList.pointee.mBuffers.mDataByteSize else {
+                        box.invalid = true
+                        return
+                    }
+                    box.source = format
+                    box.bytes.append(bytes.assumingMemoryBound(to: UInt8.self), count: size)
                     return
                 }
                 box.ended = true
-                if let joined = Self.joined(box.chunks, into: target) {
+                if !box.invalid, let format = box.source,
+                   let joined = Self.joined(box.bytes, source: format, into: target) {
                     once.resume(returning: .buffer(joined))
                 } else {
                     once.resume(returning: .silent)
                 }
             }
-            Task {
+            Task { [weak once] in
                 try? await Task.sleep(for: .seconds(Self.timeout))
-                once.resume(returning: .timedOut)
+                once?.resume(returning: .timedOut)
             }
         }
     }
@@ -423,31 +456,77 @@ nonisolated final class FieldTestSpeechRenderer {
         synthesizer.stopSpeaking(at: .immediate)
     }
 
-    /// Converts every chunk to the engine's format and splices them into one buffer.
-    private static func joined(_ chunks: [AVAudioPCMBuffer], into target: AVAudioFormat) -> AVAudioPCMBuffer? {
-        var samples: [Float] = []
-        for chunk in chunks {
-            guard let converted = convert(chunk, to: target), let data = converted.floatChannelData?[0] else { continue }
-            samples.append(contentsOf: UnsafeBufferPointer(start: data, count: Int(converted.frameLength)))
-        }
-        guard !samples.isEmpty,
-              let buffer = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: AVAudioFrameCount(samples.count)),
-              let data = buffer.floatChannelData?[0] else { return nil }
-        buffer.frameLength = AVAudioFrameCount(samples.count)
-        // One level whatever voice the device has, so a call is never a murmur
-        // under the tones: set well under full scale, nothing to clip.
-        let peak = samples.map { abs($0) }.max() ?? 0
-        let gain = peak > 0 ? Float(Self.speechLevel) / peak : 1
-        for (index, value) in samples.enumerated() { data[index] = value * gain }
-        return buffer
-    }
+    /// A single converter per utterance preserves the filter history across callbacks.
+    /// Reinitializing it on each chunk used to put a transient at every boundary.
+    static func joined(_ bytes: Data, source: AVAudioFormat, into target: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let stride = Int(source.streamDescription.pointee.mBytesPerFrame)
+        guard stride > 0, source.channelCount == 1, target.channelCount == 1,
+              target.commonFormat == .pcmFormatFloat32, !bytes.isEmpty, bytes.count.isMultiple(of: stride),
+              let input = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: AVAudioFrameCount(bytes.count / stride)),
+              let address = input.mutableAudioBufferList.pointee.mBuffers.mData else { return nil }
+        input.frameLength = input.frameCapacity
+        bytes.copyBytes(to: address.assumingMemoryBound(to: UInt8.self), count: bytes.count)
+        guard let output = convert(input, to: target), let data = output.floatChannelData?[0] else { return nil }
 
-    /// What a rendered call peaks at, as a fraction of full scale.
-    nonisolated static let speechLevel: Float = 0.8
+        let frames = Int(output.frameLength)
+        let rate = target.sampleRate
+        // Roll off DC/rumble before normalizing. Ignore silence instead of boosting noise.
+        let pole = Float(exp(-2 * .pi * 65 / rate))
+        var prior: Float = 0, high: Float = 0, peak: Float = 0
+        for i in 0..<frames {
+            let sample = data[i]
+            guard sample.isFinite else { return nil }
+            high = pole * (high + sample - prior)
+            prior = sample
+            data[i] = high
+            peak = max(peak, abs(high))
+        }
+        guard peak.isFinite, peak > 0.002 else { return nil }
+        let threshold = peak * 0.008
+        let range = 0..<frames
+        guard let onset = range.first(where: { abs(data[$0]) > threshold }),
+              let last = range.last(where: { abs(data[$0]) > threshold }) else { return nil }
+        let start = max(0, onset - Int(rate * 0.012))
+        let end = min(frames, last + Int(rate * 0.045))
+        let count = end - start
+        // Follow peaks in both directions. Smooth gain across syllables instead of
+        // clipping individual samples, which adds high harmonics to consonants.
+        let release = Float(exp(-1 / (rate * 0.08)))
+        let attack = Float(exp(-1 / (rate * 0.012)))
+        let floor = max(0.07, peak * 0.46)
+        var envelope = [Float](repeating: 0, count: count)
+        var level = floor
+        for i in 0..<count {
+            level = max(abs(data[start + i]), level * release, floor)
+            envelope[i] = level
+        }
+        for i in (0..<(count - 1)).reversed() {
+            envelope[i] = max(envelope[i], envelope[i + 1] * attack)
+        }
+        for i in 0..<count {
+            let x = min(1, Double(i) / (rate * 0.004), Double(count - 1 - i) / (rate * 0.012))
+            let edge = Float(x * x * (3 - 2 * x))
+            data[i] = edge * 0.84 * data[i + start] / envelope[i]
+        }
+        // Five-tap, zero-phase smoothing rolls off sharp synthetic sibilants.
+        // Apply after gain control so that it cannot boost the same peaks back up.
+        if count > 4 {
+            var a = data[0], b = data[1]
+            for i in 2..<(count - 2) {
+                let c = data[i]
+                data[i] = (a + 4 * b + 6 * c + 4 * data[i + 1] + data[i + 2]) / 16
+                a = b
+                b = c
+            }
+        }
+        output.frameLength = AVAudioFrameCount(count)
+        return output
+    }
 
     private static func convert(_ source: AVAudioPCMBuffer, to target: AVAudioFormat) -> AVAudioPCMBuffer? {
         guard source.format != target else { return source }
         guard let converter = AVAudioConverter(from: source.format, to: target) else { return nil }
+        converter.sampleRateConverterQuality = AVAudioQuality.max.rawValue
         let ratio = target.sampleRate / source.format.sampleRate
         let capacity = AVAudioFrameCount(Double(source.frameLength) * ratio) + 1024
         guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return nil }
@@ -491,6 +570,8 @@ final class FieldTestAudioController: ObservableObject {
     @Published private(set) var voiceDropped = false
 
     private let sound: SoundManager
+    private let isPreview: Bool
+    private let cues: [FieldTestCue]
     private let speechLanguage: String
     private let timeScale: Double
     /// False for beeps only, when the coach turns the voice off.
@@ -508,8 +589,10 @@ final class FieldTestAudioController: ObservableObject {
     private var ticker: Timer?
     private var interruptionObserver: NSObjectProtocol?
 
-    init(test: FieldTestProtocol, language: String, timeScale: Double = 1, speaks: Bool = true, classicYoYo: Bool = true, sound: SoundManager) {
+    init(test: FieldTestProtocol, language: String, timeScale: Double = 1, speaks: Bool = true, classicYoYo: Bool = true, preview: Bool = false, sound: SoundManager) {
         self.test = test
+        isPreview = preview
+        cues = preview ? test.cues.filter { $0.time <= 0 } : test.cues
         self.speechLanguage = language
         self.timeScale = timeScale
         self.speaks = speaks
@@ -553,12 +636,14 @@ final class FieldTestAudioController: ObservableObject {
         speechPlayer = speaks && tonePlayer != nil ? sound.makeCuePlayer() : nil
         isAudible = tonePlayer != nil
         tones = FieldTestTones.make(format: sound.cueFormat, family: test.kind.family, classicYoYo: classicYoYo)
-        if isAudible && speaks {
+        if isAudible && speaks && speechPlayer == nil { voiceDropped = true }
+        if speechPlayer != nil {
             await prepareSpeech()
             // stop() may have been called while the voice was still rendering.
             guard phase == .preparing else { return }
         }
-        anchorTime = -test.leadIn
+        // Tones-only previews play the departure promptly, without ten seconds of silence.
+        anchorTime = isPreview && speech.isEmpty ? -0.5 : -test.leadIn
         schedule(from: anchorTime)
         phase = .running
         startTicker()
@@ -569,19 +654,27 @@ final class FieldTestAudioController: ObservableObject {
     private func prepareSpeech() async {
         phase = .preparing
         let renderer = FieldTestSpeechRenderer(language: speechLanguage, target: sound.cueFormat)
+        defer { self.renderer = nil }
         self.renderer = renderer
-        var seen: Set<FieldTestCue.Kind.Speech> = []
-        let phrases = test.cues.compactMap { cue -> FieldTestCue.Kind.Speech? in
-            guard case .speech(let phrase) = cue.kind, !seen.contains(phrase) else { return nil }
-            seen.insert(phrase)
-            return phrase
+        var windows: [FieldTestCue.Kind.Speech: Double] = [:]
+        let phrases = cues.compactMap { cue -> FieldTestCue.Kind.Speech? in
+            guard case .speech(let phrase) = cue.kind, let end = cue.deadline else { return nil }
+            let prior = windows[phrase]
+            windows[phrase] = min(end - cue.time, prior ?? .infinity)
+            return prior == nil ? phrase : nil
         }
         speechTotal = phrases.count
         for phrase in phrases {
             guard phase == .preparing else { return }
-            let text = FieldTestSpeechText.text(for: phrase, kind: test.kind)
-            switch await renderer.render(text) {
+            let text = FieldTestSpeechText.text(for: phrase, kind: test.kind, language: speechLanguage)
+            guard let window = windows[phrase] else { continue }
+            var outcome = await renderer.render(text)
+            if case .buffer(let buffer) = outcome, duration(of: buffer) > window, phase == .preparing {
+                outcome = await renderer.render(text, rate: 1.16)
+            }
+            switch outcome {
             case .buffer(let buffer):
+                if duration(of: buffer) > window { voiceDropped = true }
                 speech[phrase] = buffer
                 preparedSpeech += 1
             case .silent:
@@ -610,7 +703,7 @@ final class FieldTestAudioController: ObservableObject {
         let base = mach_absolute_time()
         scheduledTones.removeAll()
         playbackEnd = test.endTime
-        let planned = FieldTestSchedule.plan(test.cues, from: time) { self.duration(of: self.speech[$0]) * timeScale }
+        let planned = FieldTestSchedule.plan(cues, from: time) { self.duration(of: self.speech[$0]) * timeScale }
         // With nothing to play the clock is all there is, and it does not wait.
         let next = tonePlayer == nil ? nil : planned.first { FieldTestTone.tone(for: $0.cue) != nil }?.start
         let hold = FieldTestSchedule.hold(clock: time, firstToneAt: next, timeScale: timeScale)
@@ -701,6 +794,7 @@ final class FieldTestAudioController: ObservableObject {
         sound.releaseCuePlayer(speechPlayer)
         tonePlayer = nil
         speechPlayer = nil
+        renderer?.abort()
         renderer = nil
         if let interruptionObserver {
             NotificationCenter.default.removeObserver(interruptionObserver)

@@ -14,17 +14,26 @@ nonisolated enum SoundType: String, CaseIterable, Identifiable {
     case trackStart, trackSplit, trackRest, trackFinish
     case woodStart, woodSplit, woodRest, woodFinish
 
+    case coachStart, coachSplit, coachRest, coachFinish
+    case arenaStart, arenaSplit, arenaRest, arenaFinish
+
+    static let coachCases: [SoundType] = [.coachStart, .coachSplit, .coachRest, .coachFinish]
+    static let arenaCases: [SoundType] = [.arenaStart, .arenaSplit, .arenaRest, .arenaFinish]
     static let timingCases: [SoundType] = [.startTriad, .splitTick, .restBell, .finishArpeggio]
     static let trackCases: [SoundType] = [.trackStart, .trackSplit, .trackRest, .trackFinish]
     static let woodCases: [SoundType] = [.woodStart, .woodSplit, .woodRest, .woodFinish]
-    static var synthesizedCases: [SoundType] { timingCases + trackCases + woodCases }
+    static var synthesizedCases: [SoundType] { coachCases + arenaCases + timingCases + trackCases + woodCases }
 
     static var fieldCases: [SoundType] {
         [.whistleShort, .whistleStandard, .whistleQixinlu, .whistleDouble, .whistleTriple, .airHorn, .buzzer]
     }
 
-    /// Display order: the cues the console sets by default come first.
-    static var paletteOrder: [SoundType] { synthesizedCases + fieldCases }
+    static let groups: [(title: String, sounds: [SoundType])] = [
+        ("sound_group_coach", coachCases), ("sound_group_arena", arenaCases),
+        ("sound_group_field", fieldCases), ("sound_group_track", trackCases),
+        ("sound_group_timing", timingCases), ("sound_group_wood", woodCases)
+    ]
+    static var paletteOrder: [SoundType] { groups.flatMap(\.sounds) }
 
     var id: String { rawValue }
 
@@ -49,6 +58,14 @@ nonisolated enum SoundType: String, CaseIterable, Identifiable {
         case .woodSplit: return "sound_wood_split"
         case .woodRest: return "sound_wood_rest"
         case .woodFinish: return "sound_wood_finish"
+        case .coachStart: return "sound_coach_start"
+        case .coachSplit: return "sound_coach_split"
+        case .coachRest: return "sound_coach_rest"
+        case .coachFinish: return "sound_coach_finish"
+        case .arenaStart: return "sound_arena_start"
+        case .arenaSplit: return "sound_arena_split"
+        case .arenaRest: return "sound_arena_rest"
+        case .arenaFinish: return "sound_arena_finish"
         }
     }
 
@@ -74,6 +91,14 @@ nonisolated enum SoundType: String, CaseIterable, Identifiable {
         case .woodSplit: return "sound_hint_wood_split"
         case .woodRest: return "sound_hint_wood_rest"
         case .woodFinish: return "sound_hint_wood_finish"
+        case .coachStart: return "sound_hint_coach_start"
+        case .coachSplit: return "sound_hint_coach_split"
+        case .coachRest: return "sound_hint_coach_rest"
+        case .coachFinish: return "sound_hint_coach_finish"
+        case .arenaStart: return "sound_hint_arena_start"
+        case .arenaSplit: return "sound_hint_arena_split"
+        case .arenaRest: return "sound_hint_arena_rest"
+        case .arenaFinish: return "sound_hint_arena_finish"
         }
     }
 

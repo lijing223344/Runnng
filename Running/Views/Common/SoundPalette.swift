@@ -130,10 +130,9 @@ struct SoundCuePickerScreen: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.Space.xl) {
-                    group("sound_group_timing", SoundType.timingCases)
-                    group("sound_group_track", SoundType.trackCases)
-                    group("sound_group_wood", SoundType.woodCases)
-                    group("sound_group_field", SoundType.fieldCases)
+                    ForEach(SoundType.groups, id: \.title) { bank in
+                        group(bank.title, bank.sounds)
+                    }
                 }
                 .padding(.horizontal, DS.Space.page)
                 .padding(.top, DS.Space.lg)

@@ -28,7 +28,6 @@ class SoundManager: ObservableObject {
     private var keepAlivePlayer: AVAudioPlayerNode?
     private var keepAliveBuffer: AVAudioPCMBuffer?
     private var runtimeSupportRefCount: Int = 0
-    private var runtimeOriginalVolume: Float?
     private var lastScheduledAt: TimeInterval = 0
     private var lastScheduledKey: String = ""
     private var isPrepared = false
@@ -167,12 +166,7 @@ class SoundManager: ObservableObject {
     /// 2) keep background audio session alive while training is active
     func beginTrainingRuntimeSupport() {
         runtimeSupportRefCount += 1
-        if runtimeSupportRefCount == 1 {
-            runtimeOriginalVolume = volume
-            if volume < 1.0 {
-                setVolume(1.0)
-            }
-        }
+        // Match previews, including the coach's choice of vibration-only training.
         updateIdleTimerDisabled(true)
         guard !isAudioDisabled else { return }
         ensurePrepared()
@@ -183,10 +177,6 @@ class SoundManager: ObservableObject {
         runtimeSupportRefCount = max(0, runtimeSupportRefCount - 1)
         guard runtimeSupportRefCount == 0 else { return }
         updateIdleTimerDisabled(false)
-        if let original = runtimeOriginalVolume {
-            setVolume(original)
-            runtimeOriginalVolume = nil
-        }
         guard !isAudioDisabled else { return }
         stopKeepAlivePlayback()
     }

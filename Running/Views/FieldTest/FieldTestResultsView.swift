@@ -34,6 +34,12 @@ struct FieldTestResultsBody: View {
                 emptyState
             } else if mode == .list {
                 resultsList
+                if kind == .yoyoIR1 {
+                    Text("field_test_ir1_estimate".localized)
+                        .font(DS.Typo.meta)
+                        .foregroundStyle(DS.Colors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             } else {
                 FieldTestSheetGrid(kind: kind, results: ranked, athletes: athletes)
                     .dsCard()
@@ -94,8 +100,8 @@ struct FieldTestResultsBody: View {
                 Text(detailLine(result))
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(DS.Colors.textTertiary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: DS.Space.sm)
@@ -157,13 +163,15 @@ struct FieldTestResultsBody: View {
     /// A figure with no title (the distance) speaks for itself.
     private func detailLine(_ result: FieldTestResult) -> String {
         let parts = figures(result).map { $0.title.isEmpty ? $0.value : $0.title.localized + " " + $0.value }
+        if kind == .yoyoIR1 {
+            return parts.prefix(2).joined(separator: " · ") + "\n" + parts.dropFirst(2).joined(separator: " · ")
+        }
         return parts.joined(separator: " · ")
     }
 
     private func figures(_ result: FieldTestResult) -> [(title: String, value: String)] {
         let metres = FieldTestLook.distance(result.score.distance) + " " + "field_test_unit_m".localized
-        // The 30-15 only implies a MAS; the beep test measures it.
-        let masTitle = (kind.family == .intermittentFitness ? "field_test_col_mas" : "field_test_col_mas_plain").localized
+        let masTitle = kind.family == .shuttleBeep ? "field_test_col_mas_plain" : "field_test_col_mas"
         let mas = FieldTestMarker.masMps(for: result).map { FieldTestLook.decimal($0) + " m/s" } ?? "—"
         switch kind.family {
         case .yoyo:
@@ -171,11 +179,13 @@ struct FieldTestResultsBody: View {
             let changeText = change.map { FieldTestLook.signed($0) + " " + "field_test_unit_m".localized }
                 ?? "field_test_first_time".localized
             let vo2max = result.score.vo2maxEstimate.map { FieldTestLook.decimal($0, places: 1) } ?? "—"
-            return [
+            var columns = [
                 ("", metres),
                 ("field_test_col_change", changeText),
                 ("field_test_col_vo2max", vo2max)
             ]
+            if kind == .yoyoIR1 { columns.append((masTitle, mas)) }
+            return columns
         case .intermittentFitness, .shuttleBeep:
             var columns = [(masTitle, mas)]
             if kind.family == .shuttleBeep {
