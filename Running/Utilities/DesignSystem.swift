@@ -356,21 +356,32 @@ struct DSSegmentedPicker<T: Hashable>: View {
 }
 
 /// Quiet preset option: flat text when idle, one surface step when selected.
+/// An optional line under the title — a figure and how old it is — in the quietest ink.
 struct DSPresetTile: View {
     var title: String
     var isSelected: Bool
+    var subtitle: String? = nil
     var height: CGFloat = 36
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .font(.system(size: 13, weight: isSelected ? .medium : .regular))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(maxWidth: .infinity)
-                .frame(height: height)
-                .foregroundStyle(isSelected ? DS.Colors.textPrimary : DS.Colors.textSecondary)
+            VStack(spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13, weight: isSelected ? .medium : .regular))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 10, design: .monospaced))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .foregroundStyle(isSelected ? DS.Colors.textTertiary : DS.Colors.textHint)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(minHeight: height + (subtitle == nil ? 0 : 6))
+            .foregroundStyle(isSelected ? DS.Colors.textPrimary : DS.Colors.textSecondary)
                 .background(
                     RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                         .fill(isSelected ? DS.Colors.field : Color.clear)

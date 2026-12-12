@@ -13,22 +13,49 @@ nonisolated enum FieldTestFamily: String, Codable, CaseIterable, Sendable {
     case yoyo, intermittentFitness, shuttleBeep
 }
 
+/// One test as one audio track runs it. A kind is a protocol: it fixes the
+/// starting speed and the steps, and, where there is a choice of court or of
+/// turn allowance, that too. The 30-15 at 10 km/h is its own kind because the
+/// official recordings are separate tracks and it is a different sitting.
 nonisolated enum FieldTestKind: String, CaseIterable, Identifiable, Codable, Sendable {
     case yoyoIR1 = "yoyo_ir1", yoyoIR2 = "yoyo_ir2", yoyoIE1 = "yoyo_ie1", yoyoIE2 = "yoyo_ie2"
-    case ift40m = "ift_40m", ift28m = "ift_28m"
-    case srbt28m = "srbt_28m", srbt287m = "srbt_28_7m", srbt20m = "srbt_20m"
+    case ift28m = "ift_28m", ift28m10 = "ift_28m_10", ift40m = "ift_40m", ift40m10 = "ift_40m_10"
+    case srbt28m = "srbt_28m", srbt287m = "srbt_28_7m", srbt20m = "srbt_20m", srbt20mSlow = "srbt_20m_1_2s",
+         srbt20mPlain = "srbt_20m_original", srbt16m = "srbt_16m", srbt30m = "srbt_30m"
 
     var id: String { rawValue }
 
     var family: FieldTestFamily {
         switch self {
         case .yoyoIR1, .yoyoIR2, .yoyoIE1, .yoyoIE2: return .yoyo
-        case .ift40m, .ift28m: return .intermittentFitness
-        case .srbt28m, .srbt287m, .srbt20m: return .shuttleBeep
+        case .ift28m, .ift28m10, .ift40m, .ift40m10: return .intermittentFitness
+        case .srbt28m, .srbt287m, .srbt20m, .srbt20mSlow, .srbt20mPlain, .srbt16m, .srbt30m: return .shuttleBeep
         }
     }
 
     var nameKey: String { "field_test_name_" + rawValue }
+
+    /// The 30-15's starting speed in km/h: the official recordings offer 8 and 10.
+    var iftStartSpeed: Int { self == .ift28m10 || self == .ift40m10 ? 10 : 8 }
+
+    /// The 30-15's court, in metres.
+    var iftCourtLength: Double { self == .ift28m || self == .ift28m10 ? 28 : 40 }
+
+    /// The beep test's court, the time allowed a turn, and the least a level lasts —
+    /// which decides how many shuttles a level holds. These are the seven reference
+    /// recordings' own; each was read back from its recording, shuttle by shuttle.
+    var beepTest: (length: Double, turnAllowance: Double, minStage: TimeInterval) {
+        switch self {
+        case .srbt28m: return (28, 0.7, 68)
+        case .srbt287m: return (28.7, 0.7, 68)
+        case .srbt20m: return (20, 0.7, 66)
+        case .srbt20mSlow: return (20, 1.2, 67)
+        case .srbt20mPlain: return (20, 0, 66)
+        case .srbt16m: return (16, 0.7, 66)
+        case .srbt30m: return (30, 0.7, 70)
+        default: return (20, 0.7, 66)
+        }
+    }
 }
 
 nonisolated struct FieldTestStage: Hashable, Sendable {
@@ -67,6 +94,8 @@ nonisolated struct FieldTestCue: Hashable, Sendable {
 
         nonisolated enum Speech: Hashable, Sendable {
             case intro, level(String), speed(Double), finished
+            /// The speed in a word or two, for a level whose first shuttle is too short for the phrase.
+            case quickSpeed(Double)
         }
     }
     /// Earliest moment the cue may play (negative = during the lead-in).
@@ -137,16 +166,24 @@ nonisolated struct FieldTestProtocol: Hashable, Sendable {
 
     // MARK: Building
 
+    /// Before the start tone: the test is named, then the first level or speed is
+    /// called, then a moment of silence. No tones: the official recordings open
+    /// with speech and the start tone, and a call must never cover a tone.
+    static let leadInSeconds: TimeInterval = 10
+    private static let introUntil: TimeInterval = -5.8
+    private static let firstCallFrom: TimeInterval = -5.2
+    private static let firstCallUntil: TimeInterval = -1.2
+
     private init(of kind: FieldTestKind) {
-        let lead: TimeInterval = 6
+        let lead = Self.leadInSeconds
         let built: ([FieldTestStage], [FieldTestSegment], [FieldTestCue])
         switch kind.family {
         case .yoyo:
             built = Self.buildYoYo(table: Self.yoyoTable(kind), rest: Self.yoyoRest(kind), leadIn: lead)
         case .intermittentFitness:
-            built = Self.buildIFT(courtLength: kind == .ift28m ? 28 : 40, stageCount: 30, leadIn: lead)
+            built = Self.buildIFT(courtLength: kind.iftCourtLength, startingAt: kind.iftStartSpeed, leadIn: lead)
         case .shuttleBeep:
-            built = Self.buildSRBT(config: Self.srbtConfig(kind), stageCount: 25, leadIn: lead)
+            built = Self.buildSRBT(config: kind.beepTest, stageCount: 25, leadIn: lead)
         }
         self.kind = kind
         stages = built.0
@@ -190,14 +227,6 @@ nonisolated struct FieldTestProtocol: Hashable, Sendable {
     /// reproduces the reference recordings. They differ per version: the two
     /// 28 m courts run 68 s stages (13 km/h holds eight shuttles, 67.6 s) and
     /// the 20 m court 66 s (its longest stage is 65.9 s at 19.5 km/h).
-    private static func srbtConfig(_ kind: FieldTestKind) -> (length: Double, turnAllowance: Double, minStage: TimeInterval) {
-        switch kind {
-        case .srbt28m: return (28, 0.7, 68)
-        case .srbt287m: return (28.7, 0.7, 68)
-        default: return (20, 0.7, 66)
-        }
-    }
-
     private static func buildYoYo(table: [(String, Double, Int)], rest: TimeInterval, leadIn: TimeInterval)
         -> ([FieldTestStage], [FieldTestSegment], [FieldTestCue]) {
         var stages: [FieldTestStage] = [], segments: [FieldTestSegment] = [], cues: [FieldTestCue] = []
@@ -220,45 +249,51 @@ nonisolated struct FieldTestProtocol: Hashable, Sendable {
                 if k == 1 {
                     // The level is called during the rest before it starts; with a
                     // 5 s rest the call has to fit between the beep and the tone.
-                    cues.append(.speech(.level(label), from: si == 0 ? -2.6 : t - rest + 0.4,
-                                        until: si == 0 ? -0.8 : t - 1.5))
+                    cues.append(.speech(.level(label), from: si == 0 ? Self.firstCallFrom : t - rest + 0.4,
+                                        until: si == 0 ? Self.firstCallUntil : t - 1.5))
                 }
                 t += 144 / speed + after
             }
         }
-        addFinish(into: &cues, at: t)
+        // A second after the last beep: on top of it, the closing tone would only blur it.
+        addFinish(into: &cues, at: t + 1)
         return (stages, segments, sorted(cues))
     }
 
-    private static func buildIFT(courtLength: Double, stageCount: Int, leadIn: TimeInterval)
+    /// The 30-15 as its official recordings time it: a start tone, the line beeps
+    /// of `FieldTestIFTTable`, the end sound, then the walk to the next line.
+    private static func buildIFT(courtLength: Double, startingAt start: Int, leadIn: TimeInterval)
         -> ([FieldTestStage], [FieldTestSegment], [FieldTestCue]) {
         var stages: [FieldTestStage] = [], segments: [FieldTestSegment] = [], cues: [FieldTestCue] = []
         var t: TimeInterval = 0, distance: Double = 0
         addLeadIn(into: &cues, leadIn: leadIn)
-        for n in 1...stageCount {
-            let speed = 8 + 0.5 * Double(n - 1)
+        let official = FieldTestIFTTable.stages(courtLength: courtLength, startingAt: FieldTestIFTTable.startSpeed(start))
+        for (n, stage) in official.enumerated() {
+            let speed = stage.speed
             let runDistance = speed / 3.6 * 30
-            let isLast = n == stageCount
+            let isLast = n == official.count - 1
             distance += runDistance
-            let stage = FieldTestStage(label: speedLabel(speed), speedKmh: speed, shuttles: 1, cumulativeDistance: distance)
-            stages.append(stage)
+            let entry = FieldTestStage(label: speedLabel(speed), speedKmh: speed, shuttles: 1, cumulativeDistance: distance)
+            stages.append(entry)
             segments.append(FieldTestSegment(
-                stage: stage, stageIndex: n - 1, shuttleIndex: 1, startTime: t,
-                duration: 30, rest: isLast ? 0 : 15, distance: runDistance, turnOffset: nil, cumulativeDistance: distance))
-            let beepInterval = courtLength / 2 / (speed / 3.6)
-            cues.append(.tone(n == 1 ? .levelStart : .beep, at: t))
-            // Every half court gets a beep, but never on top of the stage-end sound.
-            var k = 1
-            while Double(k) * beepInterval < 30 - 0.01 {
-                cues.append(.tone(.beep, at: t + Double(k) * beepInterval))
-                k += 1
+                stage: entry, stageIndex: n, shuttleIndex: 1, startTime: t,
+                duration: stage.end, rest: isLast ? 0 : stage.cycle - stage.end,
+                distance: runDistance, turnOffset: nil, cumulativeDistance: distance))
+            // The start tone opens the run; every line gets its beep; the end sound closes it.
+            cues.append(.tone(n == 0 ? .levelStart : .beep, at: t))
+            for beep in stage.beeps { cues.append(.tone(.beep, at: t + beep)) }
+            cues.append(.tone(.stageEnd, at: t + stage.end))
+            // The first speed is called after the intro so the two never overlap.
+            if n == 0 { cues.append(.speech(.speed(speed), from: Self.firstCallFrom, until: Self.firstCallUntil)) }
+            // The next speed is called once the end sound is over, while the athletes
+            // walk on to the line they start from, and is done before the next start.
+            if let next = official.dropFirst(n + 1).first {
+                cues.append(.speech(.speed(next.speed), from: t + stage.end + 0.6, until: t + stage.cycle - 1.5))
             }
-            cues.append(.tone(.stageEnd, at: t + 30))
-            // The first speed is called during the countdown so it never overlaps the intro.
-            cues.append(.speech(.speed(speed), from: n == 1 ? -2.8 : t - 15 + 0.6, until: n == 1 ? -0.8 : t - 1.5))
-            t += isLast ? 30 : 45
+            // A stage lasts as long as its recording does: the walk is the rest of it.
+            t += isLast ? stage.end : stage.cycle
         }
-        addFinish(into: &cues, at: t)
+        addFinish(into: &cues, at: t + 1)
         return (stages, segments, sorted(cues))
     }
 
@@ -286,20 +321,25 @@ nonisolated struct FieldTestProtocol: Hashable, Sendable {
             }
             // The level tone and the first speed call open the test; afterwards a
             // second of silence follows each level tone before the new speed.
+            // The level tone and the first speed call open the test; afterwards the
+            // new speed is called after a moment of silence, and is done before the
+            // level's first shuttle ends. Where that shuttle is too short for the
+            // phrase — 16 m at 20 km/h is under 3 s — the speed is said shortly.
             if si == 0 { cues.append(.tone(.levelStart, at: 0)) }
-            cues.append(.speech(.speed(speed), from: si == 0 ? -2.8 : t + 1,
-                                until: si == 0 ? -0.8 : t + shuttleTime - 0.3))
+            let call: FieldTestCue.Kind.Speech = shuttleTime < 3.9 ? .quickSpeed(speed) : .speed(speed)
+            cues.append(.speech(si == 0 ? .speed(speed) : call, from: si == 0 ? Self.firstCallFrom : t + 0.7,
+                                until: si == 0 ? Self.firstCallUntil : t + shuttleTime - 0.2))
             t += Double(count) * shuttleTime
         }
-        addFinish(into: &cues, at: t)
+        // A second after the last beep: on top of it, the closing tone would only blur it.
+        addFinish(into: &cues, at: t + 1)
         return (stages, segments, sorted(cues))
     }
 
     private static func addLeadIn(into cues: inout [FieldTestCue], leadIn: TimeInterval) {
-        cues.append(.speech(.intro, from: -leadIn + 0.4, until: -3.3))
-        cues.append(.tone(.countdown(3), at: -3))
-        cues.append(.tone(.countdown(2), at: -2))
-        cues.append(.tone(.countdown(1), at: -1))
+        // The name gets 4 s and the first call another 4; each is measured to take
+        // under 3.7 s in either language, so neither runs over the next.
+        cues.append(.speech(.intro, from: -leadIn + 0.4, until: introUntil))
     }
 
     private static func addFinish(into cues: inout [FieldTestCue], at time: TimeInterval) {

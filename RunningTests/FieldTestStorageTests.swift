@@ -116,6 +116,70 @@ final class FieldTestStorageTests: XCTestCase {
         XCTAssertNil(FieldTestMarker.masMps(for: FieldTestResult(kind: .ift28m, athleteID: athleteID, date: Date(), score: .empty)))
     }
 
+    func testSavingResultsStampsTheDayOnTheSpeedsTheyMeasure() throws {
+        let athlete = storage.upsertAthlete(Athlete(name: "A"))
+        let iftDay = Date(timeIntervalSince1970: 1_700_000_000)
+        let srbtDay = iftDay.addingTimeInterval(60)
+        storage.addFieldTestResults([
+            FieldTestResult(kind: .ift28m, athleteID: athlete.id, date: iftDay, score: speedScore(18)),
+            FieldTestResult(kind: .srbt28m, athleteID: athlete.id, date: srbtDay, score: speedScore(16)),
+        ])
+
+        let saved = try XCTUnwrap(storage.loadAthletes().first { $0.id == athlete.id })
+        XCTAssertEqual(saved.vift ?? 0, 5.0, accuracy: 1e-9)
+        XCTAssertEqual(saved.viftTestedAt, iftDay)
+        XCTAssertEqual(saved.mas ?? 0, 16.0 / 3.6, accuracy: 1e-9)
+        XCTAssertEqual(saved.masTestedAt, srbtDay)
+        XCTAssertNil(saved.mssTestedAt, "nothing measured it")
+    }
+
+    func testAnOlderResultDoesNotBuryANewerMeasurement() {
+        let newer = Date(timeIntervalSince1970: 1_700_000_000)
+        let stale = newer.addingTimeInterval(-5 * 86_400)
+        let athlete = Athlete(name: "A", vift: 5.0, viftTestedAt: newer)
+
+        // Back-filling an old sitting leaves the newer speed and its day alone.
+        let updated = FieldTestMarker.applying(
+            [FieldTestResult(kind: .ift28m, athleteID: athlete.id, date: stale, score: speedScore(18))], to: [athlete])[0]
+
+        XCTAssertEqual(updated.vift, 5.0)
+        XCTAssertEqual(updated.viftTestedAt, newer)
+    }
+
+    func testAnAthleteSavedBeforeDaysWereKeptStillLoads() throws {
+        let json = Data(#"{"id":"AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA","name":"A","number":"7","mas":4.0,"vift":5.0,"createdAt":0,"updatedAt":0}"#.utf8)
+        let athlete = try JSONDecoder().decode(Athlete.self, from: json)
+        XCTAssertEqual(athlete.mas, 4.0)
+        XCTAssertNil(athlete.masTestedAt)
+        XCTAssertNil(athlete.viftTestedAt)
+
+        // And a day once set survives the round trip.
+        let stamped = athlete.measuring(.vift, 5.2, at: Date(timeIntervalSince1970: 1_700_000_000))
+        let back = try JSONDecoder().decode(Athlete.self, from: JSONEncoder().encode(stamped))
+        XCTAssertEqual(back.vift ?? 0, 5.2, accuracy: 1e-9)
+        XCTAssertEqual(back.viftTestedAt, Date(timeIntervalSince1970: 1_700_000_000))
+        XCTAssertFalse(stamped.updatedAt < Date(timeIntervalSince1970: 1_700_000_000), "touched now, so a sync takes it as newer")
+    }
+
+    func testTheOutRuleIsKeptPerFamilyAndSettingsSavedBeforeItStillLoad() throws {
+        XCTAssertEqual(FieldTestSettings().missesBeforeOut(for: .yoyo), 2)
+        XCTAssertEqual(FieldTestSettings().missesBeforeOut(for: .intermittentFitness), 3)
+        XCTAssertEqual(FieldTestSettings().missesBeforeOut(for: .shuttleBeep), 3)
+
+        let savedBeforeTheRule = try JSONDecoder().decode(FieldTestSettings.self, from: Data(#"{"lastKind":"ift_28m","voiceEnabled":true}"#.utf8))
+        XCTAssertEqual(savedBeforeTheRule, FieldTestSettings(lastKind: .ift28m))
+        XCTAssertEqual(savedBeforeTheRule.missesBeforeOut(for: .shuttleBeep), 3)
+
+        // Whatever is stored, a rule stays between one and five.
+        let wild = FieldTestSettings(missesBeforeOut: ["shuttleBeep": 9, "yoyo": 0])
+        XCTAssertEqual(wild.missesBeforeOut(for: .shuttleBeep), 5)
+        XCTAssertEqual(wild.missesBeforeOut(for: .yoyo), 1)
+
+        storage.saveFieldTestSettings(FieldTestSettings(lastKind: .srbt28m, missesBeforeOut: ["shuttleBeep": 2]))
+        XCTAssertEqual(storage.loadFieldTestSettings().missesBeforeOut(for: .shuttleBeep), 2)
+        XCTAssertEqual(storage.loadFieldTestSettings().missesBeforeOut(for: .yoyo), 2, "the other family keeps its own")
+    }
+
     private func result(athleteID: UUID, date: Date, levelShuttle: String) -> FieldTestResult {
         FieldTestResult(kind: .yoyoIR1, athleteID: athleteID, date: date,
                         score: FieldTestScore(completedSegments: 61, completedStages: 17, distance: 1600,

@@ -55,6 +55,42 @@ nonisolated enum FieldTestSchedule {
         }
         return planned
     }
+
+    /// The grace a buffer is given before it goes out, so it is never queued in
+    /// the past. Only a tone closer than this makes the clock wait.
+    static let lead: TimeInterval = 0.3
+
+    /// How long the clock is held before it runs on from `time`. A tone due at
+    /// once cannot sound at once — it has a lead's grace — so the clock waits
+    /// the part of the lead that tone needs, and it then sounds on its reading.
+    /// A tone further off needs no wait: the clock carries on from where it stood.
+    static func hold(clock time: TimeInterval, firstToneAt next: TimeInterval?, timeScale: Double = 1) -> TimeInterval {
+        guard let next else { return 0 }
+        return max(0, lead - (next - time) / timeScale)
+    }
+
+    /// The host tick at which a cue planned for `start` is to begin, when the
+    /// test clock read `time` at host tick `base` and the clock was held for
+    /// `hold`. Everything between the protocol's seconds and the engine's clock
+    /// goes through this one sum.
+    static func hostTime(for start: TimeInterval, clock time: TimeInterval, atBase base: UInt64,
+                         hold: TimeInterval, timeScale: Double = 1) -> UInt64 {
+        base + FieldTestHostClock.ticks(after: hold + (start - time) / timeScale, from: 0)
+    }
+
+    /// Where the clock is anchored so that it stays in step with what is heard:
+    /// held for `hold` from the host tick `base`. A buffer planned for `start`
+    /// then sounds when the clock reads `start`.
+    static func anchor(clock time: TimeInterval, atBase base: UInt64, hold: TimeInterval, timeScale: Double = 1)
+        -> (host: TimeInterval, time: TimeInterval) {
+        (Double(base) / FieldTestHostClock.ticksPerSecond, time - hold * timeScale)
+    }
+
+    /// The test clock a buffer planned for `start` sounds on: `start`.
+    static func clockReading(forHost host: UInt64, anchoredAt anchor: (host: TimeInterval, time: TimeInterval),
+                             timeScale: Double = 1) -> TimeInterval {
+        anchor.time + (Double(host) / FieldTestHostClock.ticksPerSecond - anchor.host) * timeScale
+    }
 }
 
 // MARK: - Tones
@@ -75,33 +111,68 @@ nonisolated enum FieldTestTone: Hashable, CaseIterable {
 
     /// The official recordings use one note for a line beep and a rising pair to
     /// open a speed level, which is all an athlete needs to tell them apart.
-    var notes: [(frequency: Double, duration: TimeInterval)] {
+    /// The 30-15's own recordings use one long 571 Hz note for the start and for
+    /// every line alike, and a chord to close a stage.
+    func notes(for family: FieldTestFamily) -> [(frequency: Double, duration: TimeInterval)] {
         switch self {
-        case .beep: return [(350, 0.14)]
-        case .levelStart: return [(350, 0.2), (500, 0.1)]
-        case .stageEnd: return [(500, 0.3)]
+        case .beep: return family == .intermittentFitness ? [(571, 0.61)] : [(350, 0.14)]
+        case .levelStart: return family == .intermittentFitness ? [(571, 0.61)] : [(350, 0.2), (500, 0.1)]
+        case .stageEnd: return family == .intermittentFitness ? [] : [(500, 0.3)]
         case .finished: return [(660, 0.12), (520, 0.12), (392, 0.24)]
         case .countdown: return [(880, 0.1)]
         }
     }
+
+    /// Notes sounded together, as the 30-15's end-of-stage sound is: measured on
+    /// the recording as D5, A5 and A6 at about equal weight. Nil for every other tone.
+    func chord(for family: FieldTestFamily) -> (frequencies: [Double], duration: TimeInterval)? {
+        guard self == .stageEnd, family == .intermittentFitness else { return nil }
+        return ([588, 880, 1757], 0.9)
+    }
+
+    /// How long the tone sounds, as the tests play it.
+    func length(for family: FieldTestFamily) -> TimeInterval {
+        chord(for: family)?.duration ?? notes(for: family).reduce(0) { $0 + $1.duration }
+    }
+}
+
+extension FieldTestCue.Kind {
+    /// How long the tone of this cue sounds; nil for speech.
+    func toneLength(for family: FieldTestFamily) -> TimeInterval? {
+        FieldTestTone.tone(for: FieldTestCue(time: 0, kind: self, deadline: nil))?.length(for: family)
+    }
 }
 
 nonisolated enum FieldTestTones {
-    /// One buffer per tone, in the format the audio engine runs.
-    static func make(format: AVAudioFormat) -> [FieldTestTone: AVAudioPCMBuffer] {
+    /// One buffer per tone, in the format the audio engine runs, sounding as the
+    /// test's own recordings do.
+    static func make(format: AVAudioFormat, family: FieldTestFamily) -> [FieldTestTone: AVAudioPCMBuffer] {
         var buffers: [FieldTestTone: AVAudioPCMBuffer] = [:]
         for tone in FieldTestTone.allCases {
-            if let buffer = render(tone.notes, format: format) { buffers[tone] = buffer }
+            if let chord = tone.chord(for: family) {
+                if let buffer = renderChord(chord.frequencies, duration: chord.duration, format: format) { buffers[tone] = buffer }
+            } else if let buffer = render(tone.notes(for: family), format: format) {
+                buffers[tone] = buffer
+            }
         }
         return buffers
     }
 
     /// Square-wave-like partials (1, 1/3, 1/5, 1/7) as measured on the reference
-    /// beeps, with a short attack and release per note so the edges do not click.
+    /// beeps, driven into a soft clipper so the note is as loud as a square wave
+    /// — and sends its harmonics where a small speaker can make them heard —
+    /// with a short attack and release per note so the edges do not click.
     private static func sample(_ frequency: Double, at t: Double) -> Double {
         let angle = 2 * Double.pi * frequency * t
-        return sin(angle) + 0.25 * sin(3 * angle) + 0.16 * sin(5 * angle) + 0.1 * sin(7 * angle)
+        let partials = sin(angle) + 0.25 * sin(3 * angle) + 0.16 * sin(5 * angle) + 0.1 * sin(7 * angle)
+        return tanh(Self.drive * partials / Self.partialsPeak) / tanh(Self.drive)
     }
+
+    private static let partialsPeak = 1.51
+    /// How hard the partials are driven into the clipper.
+    private static let drive = 2.5
+    /// Just under full scale: nothing clips after the mixer, however the volume is set.
+    private static let level = 0.95
 
     private static func render(_ notes: [(frequency: Double, duration: TimeInterval)], format: AVAudioFormat) -> AVAudioPCMBuffer? {
         let rate = format.sampleRate
@@ -125,9 +196,52 @@ nonisolated enum FieldTestTones {
             }
         }
         guard peak > 0 else { return nil }
-        let gain = 0.9 / peak
+        let gain = level / peak
         for i in 0..<frames { data[i] *= Float(gain) }
         return buffer
+    }
+
+    /// Several pure notes at once, a little driven so the chord carries as far as a beep.
+    private static func renderChord(_ frequencies: [Double], duration: TimeInterval, format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let rate = format.sampleRate
+        let attack = Int(rate * 0.004), release = Int(rate * 0.03)
+        let frames = Int(rate * duration)
+        guard frames > 0, !frequencies.isEmpty, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
+              let data = buffer.floatChannelData?[0] else { return nil }
+        buffer.frameLength = AVAudioFrameCount(frames)
+        var peak: Double = 0
+        for i in 0..<frames {
+            let t = Double(i) / rate
+            let sum = frequencies.reduce(0.0) { $0 + sin(2 * Double.pi * $1 * t) } / Double(frequencies.count)
+            var envelope = 1.0
+            if i < attack { envelope = Double(i) / Double(max(1, attack)) }
+            if frames - i < release { envelope = Double(frames - i) / Double(max(1, release)) }
+            let value = tanh(Self.drive * sum) / tanh(Self.drive) * envelope
+            data[i] = Float(value)
+            peak = max(peak, abs(value))
+        }
+        guard peak > 0 else { return nil }
+        let gain = level / peak
+        for i in 0..<frames { data[i] *= Float(gain) }
+        return buffer
+    }
+
+    /// Peak and RMS of a tone's steady part, as fractions of full scale.
+    static func levels(_ buffer: AVAudioPCMBuffer) -> (peak: Double, rms: Double) {
+        guard let data = buffer.floatChannelData?[0] else { return (0, 0) }
+        let frames = Int(buffer.frameLength)
+        // Leave the ramps at either end out of the RMS: they are there not to click.
+        let rate = buffer.format.sampleRate
+        let ramp = Int(rate * 0.04)
+        guard frames > 2 * ramp else { return (0, 0) }
+        var peak: Double = 0
+        var sum: Double = 0
+        for i in ramp..<(frames - ramp) {
+            let value = Double(data[i])
+            peak = max(peak, abs(value))
+            sum += value * value
+        }
+        return (peak, (sum / Double(frames - 2 * ramp)).squareRoot())
     }
 }
 
@@ -139,6 +253,7 @@ enum FieldTestSpeechText {
         case .intro: return kind.nameKey.localized
         case .level(let label): return String(format: "field_test_speech_level".localized, label)
         case .speed(let speed): return String(format: "field_test_speech_speed".localized, speedText(speed))
+        case .quickSpeed(let speed): return String(format: "field_test_speech_speed_quick".localized, speedText(speed))
         case .finished: return "field_test_speech_finished".localized
         }
     }
@@ -152,14 +267,67 @@ enum FieldTestSpeechText {
 /// Renders short phrases once with the on-device voice and hands back one buffer
 /// in the engine's format. Nothing leaves the device.
 nonisolated final class FieldTestSpeechRenderer {
+    enum Outcome: Sendable {
+        case buffer(AVAudioPCMBuffer)
+        /// The voice had nothing to say for this phrase.
+        case silent
+        /// Nothing came back in time: the voice is not to be had on this device, now.
+        case timedOut
+        /// The coach chose not to wait for it.
+        case aborted
+    }
+
+    /// How long one phrase may take. A synthesizer with no voice for the
+    /// language never answers at all, and a coach on the field cannot wait.
+    static let timeout: TimeInterval = 6
+
     // The synthesizer hands its buffers over on one of its own queues.
     private nonisolated final class ChunkBox {
         var chunks: [AVAudioPCMBuffer] = []
     }
 
+    /// Hands one continuation back exactly once, whichever of the synthesizer,
+    /// the timeout and the abort comes first — on whatever thread they arrive.
+    private nonisolated final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var pending: CheckedContinuation<Outcome, Never>?
+        private var early: Outcome?
+        private var finished = false
+
+        func hold(_ continuation: CheckedContinuation<Outcome, Never>) {
+            lock.lock()
+            if let early {
+                finished = true
+                self.early = nil
+                lock.unlock()
+                continuation.resume(returning: early)
+            } else {
+                pending = continuation
+                lock.unlock()
+            }
+        }
+
+        func resume(returning outcome: Outcome) {
+            lock.lock()
+            if finished {
+                lock.unlock()
+            } else if let pending {
+                finished = true
+                self.pending = nil
+                lock.unlock()
+                pending.resume(returning: outcome)
+            } else {
+                early = outcome
+                lock.unlock()
+            }
+        }
+    }
+
     private let synthesizer = AVSpeechSynthesizer()
     private let target: AVAudioFormat
     private let voice: AVSpeechSynthesisVoice?
+    private let lock = NSLock()
+    private var current: Once?
 
     init(language: String, target: AVAudioFormat) {
         self.target = target
@@ -169,21 +337,46 @@ nonisolated final class FieldTestSpeechRenderer {
             ?? AVSpeechSynthesisVoice(language: language)
     }
 
-    func render(_ text: String) async -> AVAudioPCMBuffer? {
+    func render(_ text: String) async -> Outcome {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = voice
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.92
         let box = ChunkBox()
         let target = target
+        let once = Once()
+        lock.lock()
+        current = once
+        lock.unlock()
+        defer {
+            lock.lock()
+            if current === once { current = nil }
+            lock.unlock()
+        }
         return await withCheckedContinuation { continuation in
+            once.hold(continuation)
             synthesizer.write(utterance) { buffer in
                 if let buffer = buffer as? AVAudioPCMBuffer {
                     box.chunks.append(buffer)
+                } else if let joined = Self.joined(box.chunks, into: target) {
+                    once.resume(returning: .buffer(joined))
                 } else {
-                    continuation.resume(returning: Self.joined(box.chunks, into: target))
+                    once.resume(returning: .silent)
                 }
             }
+            Task {
+                try? await Task.sleep(for: .seconds(Self.timeout))
+                once.resume(returning: .timedOut)
+            }
         }
+    }
+
+    /// Stops waiting for the phrase being rendered.
+    func abort() {
+        lock.lock()
+        let once = current
+        lock.unlock()
+        once?.resume(returning: .aborted)
+        synthesizer.stopSpeaking(at: .immediate)
     }
 
     /// Converts every chunk to the engine's format and splices them into one buffer.
@@ -197,9 +390,16 @@ nonisolated final class FieldTestSpeechRenderer {
               let buffer = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: AVAudioFrameCount(samples.count)),
               let data = buffer.floatChannelData?[0] else { return nil }
         buffer.frameLength = AVAudioFrameCount(samples.count)
-        for (index, value) in samples.enumerated() { data[index] = value }
+        // One level whatever voice the device has, so a call is never a murmur
+        // under the tones: set well under full scale, nothing to clip.
+        let peak = samples.map { abs($0) }.max() ?? 0
+        let gain = peak > 0 ? Float(Self.speechLevel) / peak : 1
+        for (index, value) in samples.enumerated() { data[index] = value * gain }
         return buffer
     }
+
+    /// What a rendered call peaks at, as a fraction of full scale.
+    nonisolated static let speechLevel: Float = 0.8
 
     private static func convert(_ source: AVAudioPCMBuffer, to target: AVAudioFormat) -> AVAudioPCMBuffer? {
         guard source.format != target else { return source }
@@ -243,6 +443,8 @@ final class FieldTestAudioController: ObservableObject {
     @Published private(set) var speechTotal = 0
     /// False when no audio could be started, so the test runs on the clock alone.
     @Published private(set) var isAudible = true
+    /// The voice was wanted but could not be had: the tones carry the test alone.
+    @Published private(set) var voiceDropped = false
 
     private let sound: SoundManager
     private let speechLanguage: String
@@ -303,7 +505,7 @@ final class FieldTestAudioController: ObservableObject {
         tonePlayer = sound.makeCuePlayer()
         speechPlayer = tonePlayer == nil ? nil : sound.makeCuePlayer()
         isAudible = tonePlayer != nil
-        tones = FieldTestTones.make(format: sound.cueFormat)
+        tones = FieldTestTones.make(format: sound.cueFormat, family: test.kind.family)
         if isAudible && speaks {
             await prepareSpeech()
             // stop() may have been called while the voice was still rendering.
@@ -315,7 +517,8 @@ final class FieldTestAudioController: ObservableObject {
         startTicker()
     }
 
-    /// Renders every phrase the test will say, in the order it says them.
+    /// Renders every phrase the test will say, in the order it says them. Ends
+    /// early — with the tones to carry the test — when the voice does not come.
     private func prepareSpeech() async {
         phase = .preparing
         let renderer = FieldTestSpeechRenderer(language: speechLanguage, target: sound.cueFormat)
@@ -330,34 +533,72 @@ final class FieldTestAudioController: ObservableObject {
         for phrase in phrases {
             guard phase == .preparing else { return }
             let text = FieldTestSpeechText.text(for: phrase, kind: test.kind)
-            if let buffer = await renderer.render(text) { speech[phrase] = buffer }
-            preparedSpeech += 1
+            switch await renderer.render(text) {
+            case .buffer(let buffer):
+                speech[phrase] = buffer
+                preparedSpeech += 1
+            case .silent:
+                preparedSpeech += 1
+            // Nothing comes back from a synthesizer without the voice, so the
+            // phrases after the first would each wait their turn for nothing.
+            case .timedOut:
+                voiceDropped = true
+                return
+            // The coach asked to start; what was rendered already still plays.
+            case .aborted:
+                return
+            }
         }
+    }
+
+    /// Starts on the tones without waiting for the rest of the voice.
+    func skipSpeech() {
+        guard phase == .preparing else { return }
+        renderer?.abort()
     }
 
     /// Queues everything still ahead of `time` against a fresh host-time anchor.
     private func schedule(from time: TimeInterval) {
-        // Buffers go out `lead` late so the first is never in the past when it is
-        // queued; the anchor is shifted by the same amount, so the clock reads
-        // `time` right now and stays in step with what is heard.
-        let lead = 0.3
         let base = mach_absolute_time()
-        anchorHost = Double(base) / FieldTestHostClock.ticksPerSecond - lead
-        anchorTime = time - lead * timeScale
-        guard let tonePlayer else { return }
+        scheduledTones.removeAll()
         let planned = FieldTestSchedule.plan(test.cues, from: time) { self.duration(of: self.speech[$0]) }
+        // With nothing to play the clock is all there is, and it does not wait.
+        let next = tonePlayer == nil ? nil : planned.first { FieldTestTone.tone(for: $0.cue) != nil }?.start
+        let hold = FieldTestSchedule.hold(clock: time, firstToneAt: next, timeScale: timeScale)
+        let anchor = FieldTestSchedule.anchor(clock: time, atBase: base, hold: hold, timeScale: timeScale)
+        anchorHost = anchor.host
+        anchorTime = anchor.time
+        guard let tonePlayer else { return }
         for item in planned {
-            let host = AVAudioTime(hostTime: FieldTestHostClock.ticks(
-                after: lead + (item.start - time) / timeScale, from: base
-            ))
+            let host = FieldTestSchedule.hostTime(for: item.start, clock: time, atBase: base, hold: hold, timeScale: timeScale)
             switch item.cue.kind {
             case .speech(let phrase):
-                if let buffer = speech[phrase] { speechPlayer?.scheduleBuffer(buffer, at: host) }
+                if let buffer = speech[phrase] { speechPlayer?.scheduleBuffer(buffer, at: AVAudioTime(hostTime: host)) }
             case .beep, .levelStart, .stageEnd, .finished, .countdown:
                 if let tone = FieldTestTone.tone(for: item.cue), let buffer = tones[tone] {
-                    tonePlayer.scheduleBuffer(buffer, at: host)
+                    tonePlayer.scheduleBuffer(buffer, at: AVAudioTime(hostTime: host))
+                    scheduledTones.append(ScheduledTone(cue: item.cue, host: host))
                 }
             }
+        }
+    }
+
+    /// A tone as queued: the cue and the host tick it was told to begin on.
+    struct ScheduledTone {
+        var cue: FieldTestCue
+        var host: UInt64
+    }
+
+    /// What `schedule` queued, in order. It is what a measurement compares the sound against.
+    private(set) var scheduledTones: [ScheduledTone] = []
+
+    /// Hands what the tone player renders — before the mixer — to `handler`,
+    /// on the audio thread. For measuring when the beeps actually begin.
+    func monitorToneOutput(_ handler: ((AVAudioPCMBuffer, AVAudioTime) -> Void)?) {
+        guard let tonePlayer else { return }
+        tonePlayer.removeTap(onBus: 0)
+        if let handler {
+            tonePlayer.installTap(onBus: 0, bufferSize: 512, format: tonePlayer.outputFormat(forBus: 0), block: handler)
         }
     }
 
@@ -388,6 +629,7 @@ final class FieldTestAudioController: ObservableObject {
     func stop() {
         ticker?.invalidate()
         ticker = nil
+        tonePlayer?.removeTap(onBus: 0)
         sound.releaseCuePlayer(tonePlayer)
         sound.releaseCuePlayer(speechPlayer)
         tonePlayer = nil
@@ -412,7 +654,9 @@ final class FieldTestAudioController: ObservableObject {
 
     private func tick() {
         progress = test.progress(at: currentTime)
-        if progress.phase == .finished {
+        // The closing tone and its call come after the last beep; they are allowed to finish.
+        let closing = (test.cues.last?.time ?? test.endTime) + 0.5
+        if progress.phase == .finished, currentTime >= closing {
             ticker?.invalidate()
             ticker = nil
             tonePlayer?.stop()

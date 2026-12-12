@@ -25,7 +25,8 @@ final class FieldTestFinishBoardTests: XCTestCase {
         var board = FieldTestFinishBoard(test: ir1, athleteIDs: [a, b])
 
         board.miss(a, at: 79.0)
-        let outcome = board.miss(a, at: 89.5)
+        // Run 5's turn beep has sounded and they were not on the line.
+        let outcome = board.miss(a, at: 95.0)
 
         guard case .finished(let finish) = outcome else { return XCTFail("expected the athlete to be out") }
         XCTAssertEqual(finish.athleteID, a)
@@ -37,6 +38,45 @@ final class FieldTestFinishBoardTests: XCTestCase {
         XCTAssertEqual(board.running, [b])
     }
 
+    func testASecondTapForTheSameLineEndsThemWithoutCountingItTwice() {
+        var board = FieldTestFinishBoard(test: ir1, athleteIDs: [a, b])
+
+        board.miss(a, at: 79.0)
+        // They missed the line and stayed standing there: that is the end of their test.
+        let outcome = board.miss(a, at: 85.0)
+
+        guard case .finished(let finish) = outcome else { return XCTFail("expected the athlete to be done") }
+        XCTAssertTrue(finish.withdrew)
+        XCTAssertEqual(finish.score.levelShuttle, "11.1")
+        XCTAssertEqual(board.running, [b])
+        XCTAssertEqual(board.results(date: Date()).count, 1)
+    }
+
+    func testASecondTapBeforeAnyCleanRunKeepsThemInTheTest() {
+        var board = FieldTestFinishBoard(test: ir1, athleteIDs: [a])
+
+        board.miss(a, at: 16.0)
+
+        XCTAssertEqual(board.miss(a, at: 17.0), .ignored, "nothing to score yet")
+        XCTAssertEqual(board.running, [a])
+        XCTAssertEqual(board.misses(of: a)?.total, 1)
+    }
+
+    func testALateTapStillBelongsToTheLineThatWasMissed() throws {
+        var board = FieldTestFinishBoard(test: ir1, athleteIDs: [a])
+        // 15 km/h: a run is 9.6 s, so the next turn beep is 14.8 s after this
+        // run ends. Several athletes fell short together; this is the last tap.
+        let index = try XCTUnwrap(ir1.segments.firstIndex { $0.stage.speedKmh == 15 })
+        let end = ir1.segments[index].endTime
+
+        XCTAssertEqual(board.miss(a, at: end + 8.5), .marked(total: 1, consecutive: 1))
+        guard case .finished(let finish) = board.miss(a, at: end + 9.5) else { return XCTFail("expected the athlete to be done") }
+
+        // Had the tap gone to the next run's turn, this run would have counted as clean.
+        XCTAssertEqual(finish.score.levelShuttle, ir1.score(completedSegments: index).levelShuttle)
+        XCTAssertNotEqual(finish.score.levelShuttle, ir1.score(completedSegments: index + 1).levelShuttle)
+    }
+
     func testAYoYoWarningDoesNotCostARunTheAthleteCompletesAfterIt() {
         var board = FieldTestFinishBoard(test: ir1, athleteIDs: [a, b])
 
@@ -45,16 +85,6 @@ final class FieldTestFinishBoardTests: XCTestCase {
 
         XCTAssertEqual(finish?.score.levelShuttle, "12.1")
         XCTAssertEqual(finish?.withdrew, true)
-    }
-
-    func testTheSameLineIsNeverCountedTwice() {
-        var board = FieldTestFinishBoard(test: ir1, athleteIDs: [a])
-
-        board.miss(a, at: 79.0)
-
-        XCTAssertEqual(board.miss(a, at: 79.3), .ignored)
-        XCTAssertEqual(board.misses(of: a)?.total, 1)
-        XCTAssertEqual(board.misses(of: a)?.consecutive, 1)
     }
 
     func testAYoYoTapDuringTheRestBelongsToTheRunJustRun() {
@@ -105,23 +135,73 @@ final class FieldTestFinishBoardTests: XCTestCase {
     func testAnEarlyTapStillCountsForTheBeepItAnticipates() {
         var board = FieldTestFinishBoard(test: srbt, athleteIDs: [a])
 
-        // Half a second before the first shuttle's beep.
-        board.miss(a, at: 10.3)
+        // Before the first shuttle's beep, when it is clear they will not make it.
+        board.miss(a, at: 8.5)
 
         XCTAssertEqual(board.misses(of: a)?.total, 1)
     }
 
+    func testATapWellBeforeTheBeepIsIgnored() {
+        var board = FieldTestFinishBoard(test: srbt, athleteIDs: [a])
+
+        XCTAssertEqual(board.miss(a, at: 7.5), .ignored, "no line has been missed yet")
+        XCTAssertNil(board.misses(of: a))
+    }
+
+    func testAnEarlyTapForTheLineToComeDoesNotCostTheRunBefore() {
+        var board = FieldTestFinishBoard(test: ir1, athleteIDs: [a])
+
+        // Two seconds before run 2's turn beep the athlete has stopped. The tap
+        // is for that turn; run 1, which they completed, stays theirs.
+        XCTAssertEqual(board.miss(a, at: 28.4), .marked(total: 1, consecutive: 1))
+        XCTAssertEqual(board.standing(of: a, at: 28.4).levelShuttle, "5.1")
+
+        // They do not make the turn, and the coach taps again once it has sounded.
+        guard case .finished(let finish) = board.miss(a, at: 31.0) else { return XCTFail("expected the athlete to be done") }
+        XCTAssertEqual(finish.score.levelShuttle, "5.1")
+        XCTAssertTrue(finish.withdrew)
+    }
+
+    func testALateTapForAGroupStillGoesToTheLineJustBeeped() throws {
+        // 14 km/h: 5.14 s a leg, so the next turn beep is 15.14 s after this run ends.
+        let index = try XCTUnwrap(ir1.segments.firstIndex { $0.stage.speedKmh == 14 })
+        let end = ir1.segments[index].endTime
+        var board = FieldTestFinishBoard(test: ir1, athleteIDs: [a])
+
+        // The fourth of a group that all fell short together, seconds after the beep.
+        XCTAssertEqual(board.miss(a, at: end + 3.0), .marked(total: 1, consecutive: 1))
+        XCTAssertEqual(board.standing(of: a, at: end + 3.0).levelShuttle, ir1.score(completedSegments: index).levelShuttle)
+    }
+
+    func testOnShortLegsATapStaysALateOneForTheLineJustBeeped() throws {
+        // 20 m at 20 km/h with 0.7 s for the turn: a shuttle every 4.3 s, so
+        // a second before a beep is still under four seconds after the last one.
+        let test = FieldTestProtocol.of(.srbt20m)
+        let index = try XCTUnwrap(test.segments.firstIndex { $0.stage.speedKmh == 20 })
+        let end = test.segments[index].endTime
+        XCTAssertLessThan(end - test.segments[index - 1].endTime, 4.5)
+        var board = FieldTestFinishBoard(test: test, athleteIDs: [a])
+
+        XCTAssertEqual(board.miss(a, at: end - 1.0), .marked(total: 1, consecutive: 1))
+        // It went to the shuttle just run — the last of the 19.5 km/h level, so
+        // that level is lost — not to the one still being run.
+        let speed = board.standing(of: a, at: end - 1.0).finalSpeedKmh
+        XCTAssertEqual(speed, test.score(completedSegments: index - 1).finalSpeedKmh)
+        XCTAssertNotEqual(speed, test.score(completedSegments: index).finalSpeedKmh)
+    }
+
     // MARK: 30-15 IFT
 
-    // 28 m: level 1 beeps every 6.3 s (6.3, 12.6, 18.9, 25.2), then 15 s of
-    // walking; level 2 runs from 45 s and beeps every 5.93 s.
+    // 28 m: the first stage's line beeps as its recording has them, 7.40, 13.57,
+    // 20.93 and 27.13 s in, its end sound at 30.20; the second stage runs from
+    // 45 s and beeps at 51.97, 58.83, 64.70 and 71.63.
 
     func testThreeMissedZonesInARowEndTheAthleteWithThePreviousStage() {
         var board = FieldTestFinishBoard(test: ift, athleteIDs: [a, b])
 
-        board.miss(a, at: 19.5)
-        board.miss(a, at: 25.8)
-        guard case .finished(let finish) = board.miss(a, at: 51.6) else { return XCTFail("expected the athlete to be out") }
+        board.miss(a, at: 28.0)
+        board.miss(a, at: 53.0)
+        guard case .finished(let finish) = board.miss(a, at: 60.0) else { return XCTFail("expected the athlete to be out") }
 
         XCTAssertEqual(finish.score.finalSpeedKmh ?? 0, 8.0, accuracy: 1e-9)
         XCTAssertEqual(finish.score.completedStages, 1)
@@ -149,6 +229,57 @@ final class FieldTestFinishBoardTests: XCTestCase {
 
     // MARK: Bookkeeping
 
+    func testTheRuleFollowsTheTest() {
+        XCTAssertEqual(FieldTestFinishBoard(test: ir1, athleteIDs: [a]).rule, .init(counting: .total, beforeOut: 2))
+        XCTAssertEqual(FieldTestFinishBoard(test: ift, athleteIDs: [a]).rule, .init(counting: .consecutive, beforeOut: 3))
+        XCTAssertEqual(FieldTestFinishBoard(test: srbt, athleteIDs: [a]).rule, .init(counting: .consecutive, beforeOut: 3))
+    }
+
+    func testTheCoachsNumberReplacesTheTestsOwnButNotItsWayOfCounting() {
+        var board = FieldTestFinishBoard(test: srbt, athleteIDs: [a], beforeOut: 2)
+        XCTAssertEqual(board.rule, .init(counting: .consecutive, beforeOut: 2))
+        board.miss(a, at: 22.5)
+        guard case .finished = board.miss(a, at: 33.3) else { return XCTFail("out on the second miss in a row") }
+
+        var lenient = FieldTestFinishBoard(test: ir1, athleteIDs: [a], beforeOut: 3)
+        XCTAssertEqual(lenient.rule, .init(counting: .total, beforeOut: 3))
+        lenient.miss(a, at: 79.0)
+        lenient.miss(a, at: 95.0)
+        XCTAssertEqual(lenient.running, [a], "still in after two of three")
+
+        // A number out of range is kept within one and five.
+        XCTAssertEqual(FieldTestFinishBoard(test: ir1, athleteIDs: [a], beforeOut: 99).rule.beforeOut, 5)
+        XCTAssertEqual(FieldTestFinishBoard(test: ir1, athleteIDs: [a], beforeOut: 0).rule.beforeOut, 1)
+    }
+
+    func testAStandingIsWhatAStopRightNowWouldRecord() {
+        var board = FieldTestFinishBoard(test: ir1, athleteIDs: [a])
+
+        XCTAssertFalse(board.standing(of: a, at: 10.0).isValid, "mid-run: nothing clean yet")
+        XCTAssertEqual(board.standing(of: a, at: 20.0).levelShuttle, "5.1", "run 1 is in the rest after it")
+
+        board.miss(a, at: 38.0)
+        XCTAssertEqual(board.standing(of: a, at: 50.0).levelShuttle, "5.1", "run 2 was failed")
+        // Run 3 is clean until the coach says otherwise.
+        XCTAssertEqual(board.standing(of: a, at: 60.0).levelShuttle, "11.1")
+
+        board.miss(a, at: 85.0)
+        XCTAssertEqual(board.standing(of: a, at: 300.0), board.finish(of: a)?.score)
+    }
+
+    func testAStandingIsTheLastStagePassedForTheBeepTests() {
+        var iftBoard = FieldTestFinishBoard(test: ift, athleteIDs: [a])
+        XCTAssertFalse(iftBoard.standing(of: a, at: 20.0).isValid, "inside the first stage: none passed yet")
+        XCTAssertEqual(iftBoard.standing(of: a, at: 50.0).finalSpeedKmh ?? 0, 8.0, accuracy: 1e-9, "stage 1 only")
+        XCTAssertEqual(iftBoard.standing(of: a, at: 80.0).finalSpeedKmh ?? 0, 8.5, accuracy: 1e-9, "stage 2 is closed")
+
+        // The beep test is scored by the level, so shuttles inside a level are worth no speed until it is done.
+        var srbtBoard = FieldTestFinishBoard(test: srbt, athleteIDs: [a])
+        XCTAssertFalse(srbtBoard.standing(of: a, at: 20.0).isValid, "three shuttles into level 1")
+        XCTAssertEqual(srbtBoard.standing(of: a, at: 70.0).finalSpeedKmh ?? 0, 10.0, accuracy: 1e-9, "level 1 is done")
+        XCTAssertFalse(srbtBoard.standing(of: UUID(), at: 70.0).isValid)
+    }
+
     func testUndoTakesBackTapsOneAtATime() {
         var board = FieldTestFinishBoard(test: ir1, athleteIDs: [a, b])
 
@@ -169,7 +300,7 @@ final class FieldTestFinishBoardTests: XCTestCase {
         var board = FieldTestFinishBoard(test: ir1, athleteIDs: [a, b])
 
         board.miss(a, at: 79.0)
-        board.miss(a, at: 89.5)
+        board.miss(a, at: 95.0)
 
         XCTAssertEqual(board.undo(), a)
         XCTAssertEqual(board.running, [a, b])
@@ -177,11 +308,23 @@ final class FieldTestFinishBoardTests: XCTestCase {
         XCTAssertNil(board.finish(of: a))
     }
 
+    func testUndoPutsBackAnAthleteTheCoachTappedTwice() {
+        var board = FieldTestFinishBoard(test: ir1, athleteIDs: [a, b])
+
+        board.miss(a, at: 79.0)
+        board.miss(a, at: 85.0)
+
+        XCTAssertEqual(board.undo(), a)
+        XCTAssertEqual(board.running, [a, b])
+        XCTAssertEqual(board.misses(of: a)?.total, 1, "the tap that was meant stays")
+        XCTAssertNil(board.finish(of: a))
+    }
+
     func testFinishingEveryoneScoresThoseStillRunning() {
         var board = FieldTestFinishBoard(test: ir1, athleteIDs: [a, b])
 
         board.miss(a, at: 79.0)
-        board.miss(a, at: 89.5)
+        board.miss(a, at: 95.0)
         board.finishAll(at: 57.5)
 
         XCTAssertTrue(board.isEveryoneDone)
@@ -196,7 +339,7 @@ final class FieldTestFinishBoardTests: XCTestCase {
         XCTAssertNil(board.withdraw(a, at: -2.0))
 
         board.miss(a, at: 79.0)
-        board.miss(a, at: 89.5)
+        board.miss(a, at: 95.0)
         XCTAssertEqual(board.miss(a, at: 100.0), .ignored, "already out")
         XCTAssertNil(board.withdraw(a, at: 100.0))
     }

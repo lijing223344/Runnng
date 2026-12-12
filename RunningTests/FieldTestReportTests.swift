@@ -46,6 +46,28 @@ final class FieldTestReportTests: XCTestCase {
         XCTAssertEqual(FieldTestReport.sessions(from: results, calendar: calendar).first?.best?.athleteID, b)
     }
 
+    func testTiesKeepTheTileOrderAndTheFigureStillDecidesFirst() {
+        let c = UUID(uuidString: "CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC")!
+        // One distance for all three; `a` would win on the UUID alone.
+        let results = [yoyo(c, on: day(0), segments: 40), yoyo(b, on: day(0), segments: 40), yoyo(a, on: day(0), segments: 40)]
+        let roster = [Athlete(id: a, name: "Ann", number: "12"), Athlete(id: b, name: "Zed", number: "5"),
+                      Athlete(id: c, name: "Bo", number: "")]
+        let order = Athlete.inTileOrder(roster).map(\.id)
+
+        XCTAssertEqual(order, [b, a, c], "by jersey number, the ones without a number after")
+        XCTAssertEqual(FieldTestReport.ranked(results, order: order).map(\.athleteID), [b, a, c])
+        XCTAssertEqual(FieldTestReport.sessions(from: results, athletes: roster, calendar: calendar).first?.results.map(\.athleteID),
+                       [b, a, c])
+
+        // Somebody who has left the roster still lands, after the rest.
+        let gone = yoyo(UUID(), on: day(0), segments: 40)
+        XCTAssertEqual(FieldTestReport.ranked(results + [gone], order: order).map(\.athleteID), [b, a, c, gone.athleteID])
+
+        // A better figure beats the jersey number.
+        let further = [yoyo(c, on: day(0), segments: 52), yoyo(a, on: day(0), segments: 40), yoyo(b, on: day(0), segments: 40)]
+        XCTAssertEqual(FieldTestReport.ranked(further, order: order).map(\.athleteID), [c, b, a])
+    }
+
     // MARK: Change
 
     func testChangeIsAgainstTheAthletesPreviousSittingInTheSameTest() {
@@ -155,23 +177,30 @@ final class FieldTestReportTests: XCTestCase {
     }
 
     func testAnIntermittentReadoutCountsToTheNextZoneThenTheStageEnd() {
+        // 28 m: the first stage's beeps as its recording has them, 7.40, 13.57, 20.93 and
+        // 27.13 s in; the end sound at 30.20; the next stage at 45.
         let ift = FieldTestProtocol.of(.ift28m)
         var readout = FieldTestReadout.make(test: ift, progress: ift.progress(at: 7.0))
         XCTAssertEqual(readout.stageLabel, "1")
-        XCTAssertEqual(readout.stage?.count, 30)
+        XCTAssertEqual(readout.stage?.count, 34)
         XCTAssertNil(readout.shuttle)
         XCTAssertEqual(readout.elapsedInRun, 7.0)
         XCTAssertEqual(readout.waitsFor, .lineBeep)
-        XCTAssertEqual(readout.remaining, 5.6, accuracy: 1e-9)
-        XCTAssertEqual(readout.total, 6.3, accuracy: 1e-9)
+        XCTAssertEqual(readout.remaining, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(readout.total, 7.4, accuracy: 1e-9)
 
-        readout = FieldTestReadout.make(test: ift, progress: ift.progress(at: 27.0))
+        // Between two beeps the ring spans just those two.
+        readout = FieldTestReadout.make(test: ift, progress: ift.progress(at: 10.0))
+        XCTAssertEqual(readout.remaining, 3.57, accuracy: 1e-9)
+        XCTAssertEqual(readout.total, 6.17, accuracy: 1e-9)
+
+        readout = FieldTestReadout.make(test: ift, progress: ift.progress(at: 28.0))
         XCTAssertEqual(readout.waitsFor, .stageEnd)
-        XCTAssertEqual(readout.remaining, 3.0, accuracy: 1e-9)
+        XCTAssertEqual(readout.remaining, 2.2, accuracy: 1e-9)
 
         readout = FieldTestReadout.make(test: ift, progress: ift.progress(at: 40.0))
         XCTAssertEqual(readout.waitsFor, .nextStart)
-        XCTAssertEqual(readout.total, 15.0, accuracy: 1e-9)
+        XCTAssertEqual(readout.total, 14.8, accuracy: 1e-9)
     }
 
     func testABeepTestReadoutCountsDownTheShuttle() {

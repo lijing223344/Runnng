@@ -16,11 +16,18 @@ nonisolated struct Athlete: Codable, Identifiable, Equatable, Hashable {
     var mas: Double?
     var mss: Double?
     var vift: Double?
+    /// When each speed was last measured — by a field test, a calculator or by
+    /// typing it in — so a coach can see how stale a prescription's numbers are.
+    /// Nil for speeds that were there before dates were kept.
+    var masTestedAt: Date?
+    var mssTestedAt: Date?
+    var viftTestedAt: Date?
     var createdAt: Date
     var updatedAt: Date
 
     init(id: UUID = UUID(), name: String, number: String = "",
          mas: Double? = nil, mss: Double? = nil, vift: Double? = nil,
+         masTestedAt: Date? = nil, mssTestedAt: Date? = nil, viftTestedAt: Date? = nil,
          createdAt: Date = Date(), updatedAt: Date? = nil) {
         self.id = id
         self.name = Self.trimmed(name)
@@ -28,6 +35,9 @@ nonisolated struct Athlete: Codable, Identifiable, Equatable, Hashable {
         self.mas = mas
         self.mss = mss
         self.vift = vift
+        self.masTestedAt = masTestedAt
+        self.mssTestedAt = mssTestedAt
+        self.viftTestedAt = viftTestedAt
         self.createdAt = createdAt
         self.updatedAt = updatedAt ?? createdAt
     }
@@ -39,6 +49,9 @@ nonisolated struct Athlete: Codable, Identifiable, Equatable, Hashable {
         case mas
         case mss
         case vift
+        case masTestedAt
+        case mssTestedAt
+        case viftTestedAt
         case createdAt
         case updatedAt
     }
@@ -51,11 +64,49 @@ nonisolated struct Athlete: Codable, Identifiable, Equatable, Hashable {
         mas = try c.decodeIfPresent(Double.self, forKey: .mas)
         mss = try c.decodeIfPresent(Double.self, forKey: .mss)
         vift = try c.decodeIfPresent(Double.self, forKey: .vift)
+        masTestedAt = try c.decodeIfPresent(Date.self, forKey: .masTestedAt)
+        mssTestedAt = try c.decodeIfPresent(Date.self, forKey: .mssTestedAt)
+        viftTestedAt = try c.decodeIfPresent(Date.self, forKey: .viftTestedAt)
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
     }
 
     var markers: HITMarkers { HITMarkers(mas: mas, mss: mss, vift: vift) }
+
+    func speed(_ marker: HITMarker) -> Double? {
+        switch marker {
+        case .mas: mas
+        case .mss: mss
+        case .vift: vift
+        }
+    }
+
+    func testedAt(_ marker: HITMarker) -> Date? {
+        switch marker {
+        case .mas: masTestedAt
+        case .mss: mssTestedAt
+        case .vift: viftTestedAt
+        }
+    }
+
+    /// The same athlete with one speed measured at a moment. A nil speed clears it.
+    func measuring(_ marker: HITMarker, _ speed: Double?, at date: Date) -> Athlete {
+        var updated = self
+        // Touched now, whatever day the measurement is from, so a sync takes it as the newer copy.
+        updated.updatedAt = Date()
+        switch marker {
+        case .mas:
+            updated.mas = speed
+            updated.masTestedAt = speed == nil ? nil : date
+        case .mss:
+            updated.mss = speed
+            updated.mssTestedAt = speed == nil ? nil : date
+        case .vift:
+            updated.vift = speed
+            updated.viftTestedAt = speed == nil ? nil : date
+        }
+        return updated
+    }
 
     /// The name as it is stored and shown; a blank name is not an athlete.
     static func trimmed(_ text: String) -> String {
@@ -65,6 +116,20 @@ nonisolated struct Athlete: Codable, Identifiable, Equatable, Hashable {
     /// Two athletes may share a name; the number is what tells them apart.
     var label: String {
         number.isEmpty ? name : "\(number) \(name)"
+    }
+
+    /// The order the tiles keep for a whole sitting: by jersey number, which is
+    /// how a coach picks a face out of a group from across the court. Those
+    /// without a number, or with one that is not a number, follow by name.
+    static func inTileOrder(_ athletes: [Athlete]) -> [Athlete] {
+        athletes.sorted { lhs, rhs in
+            switch (Int(lhs.number), Int(rhs.number)) {
+            case let (left?, right?) where left != right: return left < right
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            }
+        }
     }
 
     /// What makes two lines the same athlete: the name in any case, with the number.
@@ -244,25 +309,29 @@ nonisolated enum FieldTestMarker {
 
     /// Marks every athlete with what the sittings measured, oldest first so the
     /// newest wins: the beep test's last level is the MAS, the 30-15's is the
-    /// VIFT. A Yo-Yo changes nothing — it is a test of its own, not a speed.
+    /// VIFT, each stamped with the day it was measured. A Yo-Yo changes nothing
+    /// — it is a test of its own, not a speed.
     static func applying(_ results: [FieldTestResult], to athletes: [Athlete]) -> [Athlete] {
-        var measured: [UUID: (mas: Double?, vift: Double?)] = [:]
+        var measured: [UUID: (mas: (speed: Double, date: Date)?, vift: (speed: Double, date: Date)?)] = [:]
         for result in results.sorted(by: { $0.date < $1.date }) {
             guard let speedKmh = result.score.finalSpeedKmh, speedKmh > 0 else { continue }
+            var marks = measured[result.athleteID] ?? (nil, nil)
             switch result.kind.family {
             case .shuttleBeep:
-                measured[result.athleteID] = (speedKmh / 3.6, measured[result.athleteID]?.vift)
+                marks.mas = (speedKmh / 3.6, result.date)
             case .intermittentFitness:
-                measured[result.athleteID] = (measured[result.athleteID]?.mas, speedKmh / 3.6)
+                marks.vift = (speedKmh / 3.6, result.date)
             case .yoyo:
-                break
+                continue
             }
+            measured[result.athleteID] = marks
         }
         return athletes.map { athlete in
             guard let marks = measured[athlete.id] else { return athlete }
             var updated = athlete
-            if let mas = marks.mas { updated.mas = mas }
-            if let vift = marks.vift { updated.vift = vift }
+            // A result older than what the roster already holds buries nothing.
+            if let mas = marks.mas, mas.date >= athlete.masTestedAt ?? .distantPast { updated = updated.measuring(.mas, mas.speed, at: mas.date) }
+            if let vift = marks.vift, vift.date >= athlete.viftTestedAt ?? .distantPast { updated = updated.measuring(.vift, vift.speed, at: vift.date) }
             return updated
         }
     }
@@ -275,20 +344,42 @@ nonisolated enum FieldTestMarker {
 nonisolated struct FieldTestSettings: Codable, Equatable, Sendable {
     var lastKind: FieldTestKind
     var voiceEnabled: Bool
+    /// Missed lines that end an athlete, by family. The HIIT Manual sets three
+    /// warnings for the beep test and says the coach may do otherwise — so the
+    /// rule is the coach's, kept per family. Anything not in here is the default.
+    var missesBeforeOut: [String: Int]
 
-    init(lastKind: FieldTestKind = .yoyoIR1, voiceEnabled: Bool = true) {
+    /// Below one there is no test; above five nobody waits that long.
+    static let missesRange = 1...5
+
+    static func clampMisses(_ count: Int) -> Int { min(max(count, missesRange.lowerBound), missesRange.upperBound) }
+
+    /// Yo-Yo: two infractions in all (theyoyotest.com). Beep tests: three in a row.
+    static func defaultMissesBeforeOut(_ family: FieldTestFamily) -> Int {
+        family == .yoyo ? 2 : 3
+    }
+
+    func missesBeforeOut(for family: FieldTestFamily) -> Int {
+        missesBeforeOut[family.rawValue].map(Self.clampMisses) ?? Self.defaultMissesBeforeOut(family)
+    }
+
+    init(lastKind: FieldTestKind = .yoyoIR1, voiceEnabled: Bool = true, missesBeforeOut: [String: Int] = [:]) {
         self.lastKind = lastKind
         self.voiceEnabled = voiceEnabled
+        self.missesBeforeOut = missesBeforeOut
     }
 
     private enum CodingKeys: String, CodingKey {
         case lastKind
         case voiceEnabled
+        case missesBeforeOut
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         lastKind = try c.decodeIfPresent(FieldTestKind.self, forKey: .lastKind) ?? .yoyoIR1
         voiceEnabled = try c.decodeIfPresent(Bool.self, forKey: .voiceEnabled) ?? true
+        // Settings saved before the rule could be changed simply have no entry.
+        missesBeforeOut = try c.decodeIfPresent([String: Int].self, forKey: .missesBeforeOut) ?? [:]
     }
 }

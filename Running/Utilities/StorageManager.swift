@@ -687,8 +687,15 @@ class StorageManager: ObservableObject {
                 ("杨帆", "9", 4.30, 7.10, 5.05), ("黄鑫", "4", 4.20, 7.40, 4.79), ("周杰", "15", 3.58, 6.90, nil),
                 ("吴磊", "21", 4.35, 7.35, 5.20)
             ]
+            // The speeds carry days of their own, so the roster and the generator
+            // show figures of every age: today's, yesterday's, weeks old.
+            let now = Date()
             saveAthletes(squad.enumerated().map { index, entry in
-                Athlete(id: Self.seededID(index), name: entry.0, number: entry.1, mas: entry.2, mss: entry.3, vift: entry.4)
+                func ago(_ days: Int) -> Date { Calendar.current.date(byAdding: .day, value: -days, to: now) ?? now }
+                return Athlete(id: Self.seededID(index), name: entry.0, number: entry.1, mas: entry.2, mss: entry.3, vift: entry.4,
+                               masTestedAt: entry.2 == nil ? nil : ago(12 + index % 4),
+                               mssTestedAt: entry.3 == nil ? nil : ago(45),
+                               viftTestedAt: entry.4 == nil ? nil : ago(index % 3))
             })
         }
         guard seedsResults else { return }

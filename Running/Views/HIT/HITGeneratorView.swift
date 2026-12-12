@@ -7,9 +7,18 @@ import SwiftUI
 struct HITGeneratorView: View {
     private static let startTemplate = "N-PSI 15:15"
 
+    /// The athletes of a test the coach arrives from; everyone when empty.
+    var preselected: Set<UUID> = []
+    /// A line at the top on where these athletes and their speeds come from.
+    var banner: String?
+    /// Set when the generator stands on its own, over a test.
+    var onClose: (() -> Void)?
+
     @State private var athletes: [Athlete] = []
     @State private var selected: Set<UUID> = []
     @State private var didLoad = false
+    /// Everyone on the roster at the last load; anyone added since joins the selection.
+    @State private var known: Set<UUID> = []
     @State private var category = "N-PSI"
     @State private var templateID = HITGeneratorView.startTemplate
     @State private var method: HITMethod = .ift
@@ -25,6 +34,7 @@ struct HITGeneratorView: View {
     @State private var allowedDiff: Double = 7.5
     @State private var editor: AthleteEditorMode?
     @State private var trainingToStart: IntervalTraining?
+    @State private var testToRun: HITTestRun?
 
     private var template: HITTemplate { HITLibrary.all.first { $0.id == templateID } ?? HITLibrary.all[0] }
     private var pool: [Athlete] { athletes.filter { selected.contains($0.id) } }
@@ -41,6 +51,9 @@ struct HITGeneratorView: View {
             DS.Colors.bg.ignoresSafeArea()
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: DS.Space.lg) {
+                    if let banner {
+                        bannerCard(banner)
+                    }
                     templateCard
                     doseCard
                     lanesCard
@@ -59,8 +72,30 @@ struct HITGeneratorView: View {
         .navigationTitle("hit_generator_title".localized)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(DS.Colors.bg, for: .navigationBar)
+        .toolbar {
+            if let onClose {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(DS.Colors.textSecondary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("field_test_close".localized)
+                    .accessibilityIdentifier("hit_close")
+                }
+            }
+        }
         .fullScreenCover(item: $editor, onDismiss: reload) { mode in
             AthleteEditorSheet(mode: mode, existing: athletes)
+        }
+        .fullScreenCover(item: $testToRun, onDismiss: reload) { run in
+            // Back from the test, the speed it measured is in the roster.
+            NavigationStack {
+                FieldTestSetupView(startingWith: run.kind, only: [run.athlete.id]) { testToRun = nil }
+            }
         }
         .fullScreenCover(item: $trainingToStart) { training in
             IntervalTrainingView(training: training)
@@ -71,6 +106,28 @@ struct HITGeneratorView: View {
             reload()
             adopt(template)
         }
+    }
+
+    // MARK: Banner
+
+    private func bannerCard(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: DS.Space.sm) {
+            Image(systemName: "checkmark.seal.fill")
+                .font(.system(size: 15))
+                .foregroundStyle(DS.Colors.hitInk)
+            Text(text)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(DS.Colors.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(DS.Space.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                .fill(DS.Colors.cardHover)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("hit_fresh_banner")
     }
 
     // MARK: Athletes
@@ -105,8 +162,11 @@ struct HITGeneratorView: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: DS.Space.sm)], spacing: DS.Space.sm) {
-                    ForEach(athletes) { athlete in
-                        DSPresetTile(title: athlete.label, isSelected: selected.contains(athlete.id)) {
+                    // Jersey order, as on the test screens. Under each name the
+                    // speed this prescription runs on, and how old it is.
+                    ForEach(Athlete.inTileOrder(athletes)) { athlete in
+                        DSPresetTile(title: athlete.label, isSelected: selected.contains(athlete.id),
+                                     subtitle: FieldTestLook.measured(markerShown, of: athlete)) {
                             if selected.contains(athlete.id) { selected.remove(athlete.id) } else { selected.insert(athlete.id) }
                         }
                         .accessibilityIdentifier("hit_athlete_\(athlete.name)")
@@ -334,15 +394,38 @@ struct HITGeneratorView: View {
 
     private func missingRow(_ athlete: Athlete) -> some View {
         let missing = athlete.markers.missing(for: method) ?? .mas
+        // Not combined: the two buttons stay each their own element.
         return HStack(spacing: DS.Space.sm) {
-            Image(systemName: "exclamationmark.circle")
-                .font(.system(size: 14))
-                .foregroundStyle(DS.Colors.warning)
-            Text(athlete.label + " " + String(format: "hit_missing".localized, missing.title))
-                .font(.system(size: 13))
-                .foregroundStyle(DS.Colors.textSecondary)
-                .lineLimit(2)
+            HStack(spacing: DS.Space.sm) {
+                Image(systemName: "exclamationmark.circle")
+                    .font(.system(size: 14))
+                    .foregroundStyle(DS.Colors.warning)
+                Text(athlete.label + " " + String(format: "hit_missing".localized, missing.title))
+                    .font(.system(size: 13))
+                    .foregroundStyle(DS.Colors.textSecondary)
+                    .lineLimit(2)
+            }
+            .accessibilityElement(children: .combine)
             Spacer(minLength: DS.Space.sm)
+            // Measuring it beats typing a guess: the field test is a tap away.
+            if let run = HITTestRun(measuring: missing, athlete: athlete) {
+                Button {
+                    testToRun = run
+                } label: {
+                    Text("hit_test_instead".localized)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(DS.Colors.textPrimary)
+                        .padding(.horizontal, DS.Space.md)
+                        .frame(height: 32)
+                        .background(
+                            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                                .fill(DS.Colors.field)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("hit_test_\(athlete.name)")
+            }
             Button {
                 editor = .edit(athlete)
             } label: {
@@ -360,7 +443,6 @@ struct HITGeneratorView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("hit_enter_\(athlete.name)")
         }
-        .accessibilityElement(children: .combine)
     }
 
     private func laneRow(_ lane: HITGroup) -> some View {
@@ -458,10 +540,28 @@ struct HITGeneratorView: View {
         }
     }
 
+    /// The one speed of the method's that each athlete is shown with: for the
+    /// reserve it is the sprint speed, the one most often missing.
+    private var markerShown: HITMarker {
+        switch method {
+        case .mas: return .mas
+        case .ift: return .vift
+        case .asr: return .mss
+        }
+    }
+
     private func reload() {
         athletes = StorageManager.shared.loadAthletes()
-        // The whole squad is in until someone is taken out.
-        for athlete in athletes { selected.insert(athlete.id) }
+        let ids = Set(athletes.map(\.id))
+        if known.isEmpty {
+            // The whole squad is in until someone is taken out — unless the
+            // coach arrived with the athletes of a test, who are the ones in.
+            selected = preselected.isEmpty ? ids : preselected.intersection(ids)
+        } else {
+            for athlete in athletes where !known.contains(athlete.id) { selected.insert(athlete.id) }
+        }
+        known = ids
+        selected = selected.intersection(ids)
     }
 
     private func toggleEveryone() {
@@ -484,6 +584,24 @@ struct HITGeneratorView: View {
         sets = template.defaultSets
         setRestMinutes = Int(template.defaultSetRest / 60)
         restSeconds = template.defaultRestSeconds
+    }
+}
+
+/// A field test the generator sends an athlete off to, for the speed it is missing.
+private struct HITTestRun: Identifiable {
+    let athlete: Athlete
+    let kind: FieldTestKind
+    var id: UUID { athlete.id }
+
+    /// The beep test measures the MAS, the 30-15 the VIFT — both on the 28 m
+    /// basketball court. A sprint speed has no test here.
+    init?(measuring marker: HITMarker, athlete: Athlete) {
+        switch marker {
+        case .mas: kind = .srbt28m
+        case .vift: kind = .ift28m
+        case .mss: return nil
+        }
+        self.athlete = athlete
     }
 }
 

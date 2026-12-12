@@ -4,9 +4,14 @@ import Foundation
 //
 // Who is still running and who is out, for one sitting of a test. A tap on an
 // athlete means "they were not on the line when the beep sounded" — the event
-// a paper recorder marks. A tap lands on the beep nearest to it, so a tap a
-// little early or late still counts for the right line, and the same line is
-// never counted twice. The rule of the test ends the athlete by itself:
+// a paper recorder marks. A tap lands on the beep that has just sounded: with
+// a squad testing at once the coach taps several athletes for the same beep,
+// the last of them seconds after it. A tap in the last moments before a beep
+// goes to that beep instead — the athlete has visibly stopped — but never
+// when the beep before it was recent enough for the tap to be a late one.
+// A tap for a line the athlete has already missed means they have had enough:
+// they are done, with the score they had. The rule of the test ends them by
+// itself as well:
 //   Yo-Yo      out on the second infraction (theyoyotest.com)
 //   30-15 IFT   out on the third missed zone in a row (Buchheit)
 //   SRBT       out on the third missed line in a row (HIIT Manual)
@@ -54,11 +59,14 @@ nonisolated struct FieldTestFinishBoard: Sendable {
 
     private static let infractionsBeforeOut = 2
     private static let consecutiveBeforeOut = 3
+    /// The coach's rule for this sitting, if they changed it from the test's own.
+    private let beforeOut: Int?
 
-    init(test: FieldTestProtocol, athleteIDs: [UUID]) {
+    init(test: FieldTestProtocol, athleteIDs: [UUID], beforeOut: Int? = nil) {
         self.test = test
         self.athleteIDs = athleteIDs
         self.checkpoints = Self.checkpoints(for: test)
+        self.beforeOut = beforeOut.map(FieldTestSettings.clampMisses)
         var entries: [UUID: Entry] = [:]
         for athleteID in athleteIDs { entries[athleteID] = Entry() }
         self.entries = entries
@@ -109,25 +117,56 @@ nonisolated struct FieldTestFinishBoard: Sendable {
         entries[athleteID]?.finish
     }
 
+    /// What the athlete has to their name at `time`: their result once they are
+    /// done, otherwise what a stop right now would record — the last run they
+    /// got through clean. Empty while there is none.
+    func standing(of athleteID: UUID, at time: TimeInterval) -> FieldTestScore {
+        guard let entry = entries[athleteID] else { return .empty }
+        if let finish = entry.finish { return finish.score }
+        return score(at: max(0, time), missed: entry.missed)
+    }
+
+    /// How the test counts missed lines against an athlete, and how many end them:
+    ///   Yo-Yo      two in all (theyoyotest.com: "On the second infraction you pull them out")
+    ///   30-15 IFT   three in a row
+    ///   SRBT       three in a row (HIIT Manual: "you can change that")
+    /// The number is the coach's to change; the counting stays the test's.
+    struct Rule: Equatable, Sendable {
+        enum Counting: Sendable { case total, consecutive }
+        var counting: Counting
+        var beforeOut: Int
+
+        func count(in misses: (total: Int, consecutive: Int)) -> Int {
+            counting == .total ? misses.total : misses.consecutive
+        }
+    }
+
+    var rule: Rule {
+        test.kind.family == .yoyo
+            ? Rule(counting: .total, beforeOut: beforeOut ?? Self.infractionsBeforeOut)
+            : Rule(counting: .consecutive, beforeOut: beforeOut ?? Self.consecutiveBeforeOut)
+    }
+
     // MARK: Taps
 
     /// The athlete was not on the line for a beep. `time` is the moment of the tap.
+    /// Tapped again for a line already missed, they have had enough and are done.
     @discardableResult
     mutating func miss(_ athleteID: UUID, at time: TimeInterval) -> Outcome {
         guard var entry = entries[athleteID], entry.finish == nil,
-              time >= 0, let checkpoint = nearestCheckpoint(to: time) else { return .ignored }
-        // A second tap for the same line — a thumb that bounced — changes nothing.
-        guard !entry.missed.contains(checkpoint) else { return .ignored }
+              time >= 0, let checkpoint = latestCheckpoint(at: time) else { return .ignored }
+        if entry.missed.contains(checkpoint) {
+            // The line is not counted twice; nothing clean to score yet keeps them in.
+            guard let finish = withdraw(athleteID, at: time) else { return .ignored }
+            return .finished(finish)
+        }
 
         entry.missed.insert(checkpoint)
         events.append(.miss(athleteID, checkpoint))
         let consecutive = Self.consecutiveMisses(endingAt: checkpoint, in: entry.missed)
         let total = entry.missed.count
 
-        let isOut = test.kind.family == .yoyo
-            ? total >= Self.infractionsBeforeOut
-            : consecutive >= Self.consecutiveBeforeOut
-        if isOut {
+        if rule.count(in: (total, consecutive)) >= rule.beforeOut {
             let finish = Finish(athleteID: athleteID, score: score(at: time, missed: entry.missed), withdrew: false)
             entry.finish = finish
             entries[athleteID] = entry
@@ -220,19 +259,37 @@ nonisolated struct FieldTestFinishBoard: Sendable {
         }
     }
 
-    /// The beep a tap refers to: the one nearest in time.
-    private func nearestCheckpoint(to time: TimeInterval) -> Int? {
-        guard !checkpoints.isEmpty else { return nil }
+    /// How long after a beep a tap still means that line: the coach looks from
+    /// the court to the phone, and marks several athletes for one beep, the
+    /// last of them seconds after it.
+    private static let late: TimeInterval = 3.5
+    /// How long before its beep a line can be missed: an athlete who has
+    /// visibly stopped gets tapped then, and not a second time when the beep
+    /// they are missing sounds. Never so long that it reaches back into the
+    /// window of the line before (see `latestCheckpoint`).
+    private static let early: TimeInterval = 2.5
+
+    /// The beep a tap refers to. A line cannot have been missed before its
+    /// beep, so a late tap — the fourth athlete of a group that all fell short
+    /// together — still goes to the line they all missed; a tap close enough
+    /// before a beep goes to it instead.
+    private func latestCheckpoint(at time: TimeInterval) -> Int? {
+        guard let first = checkpoints.first, time + Self.early >= first.time else { return nil }
         var low = 0
         var high = checkpoints.count
         while low < high {
             let mid = (low + high) / 2
-            if checkpoints[mid].time < time { low = mid + 1 } else { high = mid }
+            if checkpoints[mid].time <= time + Self.early { low = mid + 1 } else { high = mid }
         }
-        // `low` is the first beep at or after the tap; the one before it may be nearer.
-        guard low > 0 else { return 0 }
-        guard low < checkpoints.count else { return checkpoints.count - 1 }
-        return time - checkpoints[low - 1].time <= checkpoints[low].time - time ? low - 1 : low
+        var index = low - 1
+        // That beep has not sounded yet. It is the one being missed, unless
+        // the tap is still a late one for the line before — the two windows
+        // overlap on the short legs, and the late reading wins there.
+        if index > 0, checkpoints[index].time > time,
+           time - checkpoints[index - 1].time <= Self.late {
+            index -= 1
+        }
+        return index
     }
 
     private static func consecutiveMisses(endingAt checkpoint: Int, in missed: Set<Int>) -> Int {

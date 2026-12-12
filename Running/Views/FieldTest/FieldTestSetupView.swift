@@ -8,10 +8,17 @@ struct FieldTestSessionLaunch: Identifiable {
     var kind: FieldTestKind
     var athletes: [Athlete]
     var speaks = true
+    /// The rule the coach set for this test: missed lines that end an athlete.
+    var missesBeforeOut = FieldTestSettings.defaultMissesBeforeOut(.yoyo)
 }
 
 /// What to test and who is taking it, opened with the last test the coach ran.
 struct FieldTestSetupView: View {
+    /// Set when the screen stands on its own, over the generator.
+    var onClose: (() -> Void)?
+    /// The only athletes to have in at first; everyone when empty.
+    private let only: Set<UUID>
+
     @ObservedObject private var storage = StorageManager.shared
     @State private var settings: FieldTestSettings
     @State private var family: FieldTestFamily
@@ -24,14 +31,18 @@ struct FieldTestSetupView: View {
     @State private var session: FieldTestSessionLaunch?
     @State private var toast: String?
 
-    init() {
+    /// `startingWith` opens on that test in place of the last one run.
+    init(startingWith kind: FieldTestKind? = nil, only ids: Set<UUID> = [], onClose: (() -> Void)? = nil) {
+        self.onClose = onClose
+        self.only = ids
         let settings = StorageManager.shared.loadFieldTestSettings()
         _settings = State(initialValue: settings)
-        _family = State(initialValue: settings.lastKind.family)
+        let open = kind ?? settings.lastKind
+        _family = State(initialValue: open.family)
         _variants = State(initialValue: [
-            .yoyo: settings.lastKind.family == .yoyo ? settings.lastKind : .yoyoIR1,
-            .intermittentFitness: settings.lastKind.family == .intermittentFitness ? settings.lastKind : .ift28m,
-            .shuttleBeep: settings.lastKind.family == .shuttleBeep ? settings.lastKind : .srbt28m
+            .yoyo: open.family == .yoyo ? open : .yoyoIR1,
+            .intermittentFitness: open.family == .intermittentFitness ? open : .ift28m,
+            .shuttleBeep: open.family == .shuttleBeep ? open : .srbt28m
         ])
     }
 
@@ -52,6 +63,7 @@ struct FieldTestSetupView: View {
 
                     variantSection
                     optionsRow
+                    ruleSection
                     participantsCard
                 }
                 .padding(.horizontal, DS.Space.page)
@@ -68,11 +80,32 @@ struct FieldTestSetupView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(DS.Colors.bg, for: .navigationBar)
         .toolbar {
+            if let onClose {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(DS.Colors.textSecondary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("field_test_close".localized)
+                    .accessibilityIdentifier("field_test_setup_close")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 toolbar
             }
         }
-        .fullScreenCover(item: $session, onDismiss: reloadAthletes) { launch in
+        .fullScreenCover(item: $session, onDismiss: {
+            // Sent from the generator for one athlete: the sitting over, go straight back to it.
+            if let onClose {
+                onClose()
+            } else {
+                reloadAthletes()
+            }
+        }) { launch in
             FieldTestSessionView(launch: launch) { results in
                 storage.addFieldTestResults(results)
             }
@@ -114,7 +147,12 @@ struct FieldTestSetupView: View {
     private var variantSection: some View {
         VStack(alignment: .leading, spacing: DS.Space.sm) {
             DSSectionLabel(text: "field_test_variant".localized)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: DS.Space.sm)], spacing: DS.Space.sm) {
+            // One tile is one protocol, and a protocol is one audio track: it
+            // fixes the starting speed and the steps, and the court where there is a choice.
+            // Two columns for four, three for the seven beep tests, so the
+            // athletes below stay on the first screen.
+            let columns = [GridItem(.adaptive(minimum: variantsInFamily.count > 4 ? 100 : 108), spacing: DS.Space.sm)]
+            LazyVGrid(columns: columns, spacing: DS.Space.sm) {
                 ForEach(variantsInFamily) { variant in
                     DSPresetTile(title: variant.shortNameKey.localized, isSelected: variant == kind) {
                         variants[family] = variant
@@ -122,12 +160,72 @@ struct FieldTestSetupView: View {
                     .accessibilityIdentifier("field_test_variant_\(variant.rawValue)")
                 }
             }
-            Text(kind.detail)
+            Text(kind.detail(beforeOut: settings.missesBeforeOut(for: family)))
                 .font(DS.Typo.cardSubtitle)
                 .foregroundStyle(DS.Colors.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+            Text(kind.speedLine())
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(DS.Colors.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("field_test_speeds")
         }
         .dsCard()
+    }
+
+    // MARK: Out rule
+
+    /// How many missed lines end an athlete in this family. The manual's three
+    /// warnings are the default and the coach may run it otherwise.
+    private var ruleSection: some View {
+        let count = settings.missesBeforeOut(for: family)
+        return HStack(alignment: .center, spacing: DS.Space.md) {
+            VStack(alignment: .leading, spacing: DS.Space.xxs) {
+                Text("field_test_out_rule".localized)
+                    .font(DS.Typo.sectionLabel)
+                    .foregroundStyle(DS.Colors.textTertiary)
+                Text(String(format: family.outCountKey.localized, count))
+                    .font(DS.Typo.cardSubtitle)
+                    .foregroundStyle(DS.Colors.textPrimary)
+                    .accessibilityIdentifier("field_test_out_count")
+            }
+            Spacer(minLength: DS.Space.sm)
+            HStack(spacing: DS.Space.sm) {
+                ruleButton("minus", "field_test_out_fewer".localized, enabled: count > FieldTestSettings.missesRange.lowerBound) {
+                    setMisses(count - 1)
+                }
+                .accessibilityIdentifier("field_test_out_minus")
+                Text("\(count)")
+                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Colors.textPrimary)
+                    .frame(minWidth: 20)
+                ruleButton("plus", "field_test_out_more".localized, enabled: count < FieldTestSettings.missesRange.upperBound) {
+                    setMisses(count + 1)
+                }
+                .accessibilityIdentifier("field_test_out_plus")
+            }
+        }
+        .dsCard()
+    }
+
+    private func ruleButton(_ symbol: String, _ label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(enabled ? DS.Colors.textPrimary : DS.Colors.textHint)
+                .frame(width: 34, height: 34)
+                .background(
+                    RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                        .fill(DS.Colors.field)
+                )
+                // A finger outdoors is not precise: the tap is taken well beyond the square.
+                .padding(5)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(label)
     }
 
     // MARK: Participants
@@ -160,7 +258,8 @@ struct FieldTestSetupView: View {
                 emptyRoster
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: DS.Space.sm)], spacing: DS.Space.sm) {
-                    ForEach(athletes) { athlete in
+                    // The order the live tiles will have, so picking here is finding there.
+                    ForEach(Athlete.inTileOrder(athletes)) { athlete in
                         DSPresetTile(title: athlete.label, isSelected: selected.contains(athlete.id)) {
                             toggle(athlete.id)
                         }
@@ -320,7 +419,12 @@ struct FieldTestSetupView: View {
     private func reloadAthletes() {
         athletes = StorageManager.shared.loadAthletes()
         // A whole squad is the usual sitting: newcomers are in unless taken out.
-        for athlete in athletes where !known.contains(athlete.id) { selected.insert(athlete.id) }
+        // Sent from the generator, it is the one athlete sent for.
+        if known.isEmpty, !only.isEmpty {
+            selected = only
+        } else {
+            for athlete in athletes where !known.contains(athlete.id) { selected.insert(athlete.id) }
+        }
         known = Set(athletes.map(\.id))
         selected = selected.filter { id in athletes.contains { $0.id == id } }
     }
@@ -331,6 +435,15 @@ struct FieldTestSetupView: View {
         next.lastKind = kind
         settings = next
         StorageManager.shared.saveFieldTestSettings(next)
-        session = FieldTestSessionLaunch(kind: kind, athletes: participants, speaks: settings.voiceEnabled)
+        session = FieldTestSessionLaunch(kind: kind, athletes: participants, speaks: settings.voiceEnabled,
+                                         missesBeforeOut: settings.missesBeforeOut(for: family))
+    }
+
+    /// The coach's rule for this family, kept from sitting to sitting.
+    private func setMisses(_ count: Int) {
+        var next = settings
+        next.missesBeforeOut[family.rawValue] = FieldTestSettings.clampMisses(count)
+        settings = next
+        StorageManager.shared.saveFieldTestSettings(next)
     }
 }

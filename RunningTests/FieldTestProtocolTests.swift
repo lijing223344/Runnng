@@ -124,22 +124,38 @@ final class FieldTestProtocolTests: XCTestCase {
 
     // MARK: 30-15 Intermittent Fitness Test
 
-    func testIntermittentFitnessTestRunsThirtySecondsAndWalksFifteen() {
-        let cases: [(FieldTestKind, Double)] = [(.ift28m, 14), (.ift40m, 20)]
-        for (kind, halfCourt) in cases {
+    /// The 30-15 as its official recordings time it: the line beeps of the
+    /// recording — not the half-court time — the end sound just past 30 s, and
+    /// the next stage 45 s after the last, to 24.5 km/h.
+    func testIntermittentFitnessTestFollowsTheOfficialRecordings() {
+        let cases: [(FieldTestKind, Double)] = [(.ift28m, 28), (.ift40m, 40)]
+        for (kind, court) in cases {
             let test = FieldTestProtocol.of(kind)
-            expect(test.segments[0].duration, 30)
-            expect(test.segments[0].rest, 15)
+            let official = FieldTestIFTTable.stages(courtLength: court, startingAt: 8)
             expect(test.segments[0].stage.speedKmh, 8)
+            expect(test.segments[0].duration, official[0].end)
+            expect(test.segments[0].rest, official[0].cycle - official[0].end)
             expect(test.segments[11].stage.speedKmh, 13.5)
-            expect(test.segments[1].startTime, 45)
+            expect(test.segments[1].startTime, official[0].cycle)
+            XCTAssertEqual(test.stages.count, official.count, "\(kind)")
+            XCTAssertEqual(test.stages.count, 34, "\(kind)")
+            XCTAssertEqual(test.stages.last?.speedKmh ?? 0, 24.5, "\(kind)")
 
-            let lineBeeps = test.cues
-                .filter { $0.kind == .beep && $0.time >= 0 && $0.time < 30 }
+            let firstStageTones = test.cues
+                .filter { FieldTestTone.tone(for: $0) != nil && $0.time >= 0 && $0.time <= official[0].end }
                 .sorted { $0.time < $1.time }
-            XCTAssertEqual(lineBeeps.count, halfCourt == 14 ? 4 : 3, "\(kind)")
-            expect(lineBeeps[0].time, halfCourt / (8.0 / 3.6))
-            XCTAssertTrue(test.cues.contains { $0.kind == .stageEnd && abs($0.time - 30) < 1e-9 }, "\(kind)")
+            XCTAssertEqual(firstStageTones.map(\.time), [0] + official[0].beeps + [official[0].end], "\(kind)")
+
+            // Every stage of the recording, in its place: the start tone, its line
+            // beeps, its end sound, 45 s after the one before.
+            for (index, stage) in official.enumerated() {
+                let start = official.prefix(index).reduce(0) { $0 + $1.cycle }
+                let tones = test.cues.filter { FieldTestTone.tone(for: $0) != nil && $0.time >= start && $0.time <= start + stage.end }
+                    .sorted { $0.time < $1.time }
+                XCTAssertEqual(tones.map(\.time), [start] + stage.beeps.map { $0 + start } + [stage.end + start], "\(kind) stage \(index + 1)")
+                XCTAssertEqual(tones.first?.kind, index == 0 ? .levelStart : .beep, "\(kind)")
+                XCTAssertEqual(tones.last?.kind, .stageEnd, "\(kind)")
+            }
         }
     }
 
@@ -226,18 +242,30 @@ final class FieldTestProtocolTests: XCTestCase {
         XCTAssertEqual(finished.score.levelShuttle, "23.8")
     }
 
-    func testLeadInCountsDownBeforeTheFirstTone() {
+    /// Before the start tone: the name, then the first level or speed, then a
+    /// second of silence. Nothing but speech, and no call over another or a tone.
+    func testLeadInNamesTheTestAndCallsTheFirstSpeedWithoutCoveringATone() {
         for kind in FieldTestKind.allCases {
             let test = FieldTestProtocol.of(kind)
-            let countdown = test.cues.compactMap { cue -> Int? in
-                if case .countdown(let second) = cue.kind { return second }; return nil
+            XCTAssertEqual(tones(test).filter { $0.time < 0 }.count, 0, "\(kind)")
+            let calls = test.cues.filter { $0.time < 0 }.sorted { $0.time < $1.time }
+            XCTAssertEqual(calls.count, 2, "\(kind)")
+            guard calls.count == 2, let nameEnd = calls[0].deadline, let callEnd = calls[1].deadline else { return XCTFail("\(kind)") }
+            XCTAssertEqual(calls[0].kind, .speech(.intro), "\(kind)")
+            XCTAssertLessThanOrEqual(nameEnd, calls[1].time, "\(kind): the first call waits for the name")
+            XCTAssertLessThanOrEqual(callEnd, -1.2, "\(kind): a second of silence before the start tone")
+            XCTAssertGreaterThanOrEqual(calls[0].time, -test.leadIn, "\(kind)")
+            // Each window is 4 s; a name or a call takes under 3.7 s in either language.
+            XCTAssertEqual(nameEnd - calls[0].time, 3.8, accuracy: 1e-9, "\(kind)")
+            XCTAssertEqual(callEnd - calls[1].time, 4.0, accuracy: 1e-9, "\(kind)")
+            switch kind.family {
+            case .yoyo:
+                guard case .speech(.level(let label)) = calls[1].kind else { return XCTFail("\(kind)") }
+                XCTAssertEqual(label, test.stages[0].label, "\(kind)")
+            case .intermittentFitness, .shuttleBeep:
+                guard case .speech(.speed(let speed)) = calls[1].kind else { return XCTFail("\(kind)") }
+                XCTAssertEqual(speed, test.stages[0].speedKmh, "\(kind)")
             }
-            XCTAssertEqual(countdown, [3, 2, 1], "\(kind)")
-            XCTAssertEqual(tones(test).filter { $0.time < 0 }.count, 3, "\(kind)")
-            XCTAssertTrue(test.cues.contains { cue in
-                if case .speech(.intro) = cue.kind { return cue.deadline.map { $0 <= -3 } ?? false }
-                return false
-            }, "\(kind)")
         }
     }
 

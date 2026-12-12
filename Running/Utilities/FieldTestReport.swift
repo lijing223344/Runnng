@@ -18,26 +18,36 @@ nonisolated enum FieldTestReport {
         var best: FieldTestResult? { results.first }
     }
 
-    static func sessions(from results: [FieldTestResult], calendar: Calendar = .current) -> [Session] {
+    /// `athletes` only settles ties (see `ranked`); a result whose athlete is
+    /// gone from the roster still lands, after the rest.
+    static func sessions(from results: [FieldTestResult], athletes: [Athlete] = [],
+                         calendar: Calendar = .current) -> [Session] {
         let grouped = Dictionary(grouping: results) { result in
             result.kind.rawValue + "@" + String(calendar.startOfDay(for: result.date).timeIntervalSince1970)
         }
+        let order = Athlete.inTileOrder(athletes).map(\.id)
         return grouped.values.compactMap { group -> Session? in
             guard let kind = group.first?.kind, let day = group.first.map({ calendar.startOfDay(for: $0.date) }) else { return nil }
-            return Session(kind: kind, day: day, results: ranked(group))
+            return Session(kind: kind, day: day, results: ranked(group, order: order))
         }
         .sorted { lhs, rhs in
             lhs.day == rhs.day ? lhs.kind.rawValue < rhs.kind.rawValue : lhs.day > rhs.day
         }
     }
 
-    /// Best result first; ties keep the athlete order the roster gave.
-    static func ranked(_ results: [FieldTestResult]) -> [FieldTestResult] {
-        results.sorted { lhs, rhs in
+    /// Best result first. A whole squad often stops on the same figure, and
+    /// the coach reads that list against the tiles they were tapping: so ties
+    /// keep the tiles' order (by jersey number, `order`), not the UUIDs.
+    static func ranked(_ results: [FieldTestResult], order: [UUID] = []) -> [FieldTestResult] {
+        let place = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        return results.sorted { lhs, rhs in
             guard let left = headline(of: lhs.score), let right = headline(of: rhs.score) else {
                 return headline(of: lhs.score) != nil
             }
-            return left == right ? lhs.athleteID.uuidString < rhs.athleteID.uuidString : left > right
+            if left != right { return left > right }
+            let leftPlace = place[lhs.athleteID] ?? order.count
+            let rightPlace = place[rhs.athleteID] ?? order.count
+            return leftPlace == rightPlace ? lhs.athleteID.uuidString < rhs.athleteID.uuidString : leftPlace < rightPlace
         }
     }
 

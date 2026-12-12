@@ -56,19 +56,36 @@ final class FieldTestScheduleTests: XCTestCase {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1) else {
             return XCTFail("no audio format")
         }
-        let buffers = FieldTestTones.make(format: format)
-        XCTAssertEqual(buffers.count, FieldTestTone.allCases.count)
-        for tone in FieldTestTone.allCases {
-            let buffer = buffers[tone]
-            XCTAssertNotNil(buffer, "\(tone)")
-            let expected = tone.notes.reduce(0) { $0 + $1.duration }
-            XCTAssertEqual(Double(buffer?.frameLength ?? 0) / 44_100, expected, accuracy: 0.001, "\(tone)")
-            var peak: Float = 0
-            if let buffer, let data = buffer.floatChannelData?[0] {
-                for i in 0..<Int(buffer.frameLength) { peak = max(peak, abs(data[i])) }
+        for family in FieldTestFamily.allCases {
+            let buffers = FieldTestTones.make(format: format, family: family)
+            XCTAssertEqual(buffers.count, FieldTestTone.allCases.count, "\(family)")
+            for tone in FieldTestTone.allCases {
+                let buffer = buffers[tone]
+                XCTAssertNotNil(buffer, "\(tone)")
+                let expected = tone.chord(for: family)?.duration ?? tone.notes(for: family).reduce(0) { $0 + $1.duration }
+                XCTAssertEqual(Double(buffer?.frameLength ?? 0) / 44_100, expected, accuracy: 0.001, "\(tone)")
+                var peak: Float = 0
+                if let buffer, let data = buffer.floatChannelData?[0] {
+                    for i in 0..<Int(buffer.frameLength) { peak = max(peak, abs(data[i])) }
+                }
+                XCTAssertEqual(peak, 0.95, accuracy: 0.01, "\(tone)")
             }
-            XCTAssertEqual(peak, 0.9, accuracy: 0.01, "\(tone)")
         }
+    }
+
+    func testTheThirtyFifteenSoundsAsItsRecordingsDo() {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1) else {
+            return XCTFail("no audio format")
+        }
+        let buffers = FieldTestTones.make(format: format, family: .intermittentFitness)
+        // One long note for the start and for every line; the other tests keep their short beeps.
+        XCTAssertEqual(FieldTestTone.beep.notes(for: .intermittentFitness).first?.0, 571)
+        XCTAssertEqual(FieldTestTone.beep.notes(for: .intermittentFitness).first?.1 ?? 0, 0.61, accuracy: 0.001)
+        XCTAssertEqual(FieldTestTone.levelStart.notes(for: .intermittentFitness).first?.0, 571)
+        XCTAssertEqual(FieldTestTone.levelStart.notes(for: .intermittentFitness).count, 1)
+        XCTAssertNotNil(FieldTestTone.stageEnd.chord(for: .intermittentFitness))
+        XCTAssertNil(FieldTestTone.stageEnd.chord(for: .yoyo))
+        XCTAssertEqual(Double(buffers[.stageEnd]?.frameLength ?? 0) / 44_100, 0.9, accuracy: 0.001)
     }
 
     func testSpeechTextNamesTheLevelAndTheSpeed() {
@@ -105,11 +122,13 @@ final class FieldTestScheduleTests: XCTestCase {
     func testTimeStandsStillWhilePaused() async throws {
         let controller = FieldTestAudioController(test: .of(.yoyoIR1), language: "en", timeScale: 50,
                                                   speaks: false, sound: .shared)
-        XCTAssertEqual(controller.currentTime, -6, "before the start")
+        XCTAssertEqual(controller.currentTime, -FieldTestProtocol.leadInSeconds, "before the start")
 
         await controller.start()
         XCTAssertEqual(controller.phase, .running)
-        XCTAssertGreaterThan(controller.currentTime, -6)
+        // The clock may be held a moment for a tone about to sound at this speed; it runs on.
+        let started = await waitUntil(2) { controller.currentTime > -FieldTestProtocol.leadInSeconds }
+        XCTAssertTrue(started)
 
         controller.pause()
         let pausedAt = controller.currentTime
@@ -119,10 +138,20 @@ final class FieldTestScheduleTests: XCTestCase {
         XCTAssertEqual(controller.currentTime, pausedAt, accuracy: 1e-9)
 
         controller.resume()
-        try await Task.sleep(for: .seconds(0.05))
-        XCTAssertGreaterThan(controller.currentTime, pausedAt)
+        let resumed = await waitUntil(2) { controller.currentTime > pausedAt }
+        XCTAssertTrue(resumed)
 
         controller.stop()
-        XCTAssertEqual(controller.currentTime, -6, "after the test")
+        XCTAssertEqual(controller.currentTime, -FieldTestProtocol.leadInSeconds, "after the test")
+    }
+
+    @MainActor
+    private func waitUntil(_ timeout: TimeInterval, _ condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
     }
 }

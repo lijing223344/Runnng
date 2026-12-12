@@ -940,9 +940,24 @@ final class RunningUITests: XCTestCase {
         let count = app.staticTexts["hit_lane_count"]
         XCTAssertTrue(count.waitForExistence(timeout: 10))
         XCTAssertEqual(count.label, "3")
-        let missing = app.descendants(matching: .any).matching(identifier: "hit_enter_周杰").firstMatch
+        // Each athlete shows the speed this prescription runs on, and how old it
+        // is. Their card is down the page, laid out only once it comes into view.
+        let liming = app.descendants(matching: .any).matching(identifier: "hit_athlete_李明").firstMatch
+        // A slow drag scrolls where a quick swipe can be taken for a tap on the controls it crosses.
+        let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+        let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+        for _ in 0..<6 where !liming.exists {
+            bottom.press(forDuration: 0.1, thenDragTo: top)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        XCTAssertTrue(liming.exists)
+        XCTAssertTrue(liming.label.contains("VIFT 5.62"), liming.label)
+        let missing = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS '周杰' AND label CONTAINS 'VIFT'")).firstMatch
         XCTAssertTrue(missing.waitForExistence(timeout: 5))
-        XCTAssertTrue(missing.label.contains("VIFT"))
+        // Measuring it or typing it: each way is its own button.
+        XCTAssertTrue(app.buttons["hit_test_周杰"].exists)
+        XCTAssertTrue(app.buttons["hit_enter_周杰"].exists)
 
         let generate = app.buttons["hit_generate_button"]
         XCTAssertTrue(waitUntil(timeout: 5) { generate.exists && generate.isEnabled })
@@ -954,6 +969,163 @@ final class RunningUITests: XCTestCase {
         XCTAssertTrue(roster.firstMatch.label.contains("李明"))
         XCTAssertTrue(app.buttons["Stop"].waitForExistence(timeout: 5))
         stopActiveTraining(app)
+    }
+
+    func testFieldTestAFinishedAthleteKeepsTheirTileAndTheOthersStayPut() throws {
+        let app = launchApp(additionalArguments: ["-ui_testing_seed_roster", "-ui_testing_open_field_tests"])
+        let start = app.buttons["field_test_start_button"]
+        XCTAssertTrue(waitUntil(timeout: 10) { start.exists && start.isEnabled })
+
+        // The coach's own rule: three infractions for this Yo-Yo, instead of the test's two.
+        XCTAssertEqual(app.staticTexts["field_test_out_count"].label, "2 infractions in all and they are out")
+        app.buttons["field_test_out_plus"].tap()
+        XCTAssertEqual(app.staticTexts["field_test_out_count"].label, "3 infractions in all and they are out")
+
+        start.tap()
+
+        let pause = app.buttons["field_test_live_pause"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 10))
+        func tile(_ name: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: "field_test_tile_\(name)").firstMatch
+        }
+        // Tiles come in jersey order — 4, 5, 7 / 8, 9, 11 … three across — so 7 李明
+        // closes the first row and 8 刘洋 opens the second.
+        let liming = tile("李明")
+        let zhaolei = tile("赵磊")
+        let liuyang = tile("刘洋")
+        XCTAssertTrue(liming.waitForExistence(timeout: 5))
+        XCTAssertTrue(zhaolei.exists)
+        XCTAssertTrue(liuyang.exists)
+        let limingBefore = liming.frame
+        XCTAssertEqual(zhaolei.frame.minY, limingBefore.minY, accuracy: 1)
+        XCTAssertLessThan(zhaolei.frame.minX, limingBefore.minX)
+        let liuyangBefore = liuyang.frame
+        XCTAssertGreaterThan(liuyangBefore.minY, limingBefore.minY)
+
+        // The rest after the second run (level 9): its finish beep has sounded, the next line's has not.
+        let stage = app.staticTexts["field_test_live_stage"]
+        let phase = app.staticTexts["field_test_live_phase"]
+        XCTAssertTrue(waitUntil(timeout: 75) {
+            stage.exists && stage.label == "9" && phase.exists && phase.label == "Rest"
+        })
+        pause.tap()
+        XCTAssertTrue(waitUntil(timeout: 5) { pause.label == "Resume" })
+
+        // The rule of this test is on the board for the coach to read — the coach's rule.
+        XCTAssertTrue(app.staticTexts["field_test_live_rule"].label.contains("3 infractions"))
+
+        // 7 李明 did not make that line: a warning, with their last clean run still showing.
+        liming.tap()
+        XCTAssertTrue(waitUntil(timeout: 5) { liming.label.contains("Infraction 1/3") })
+        XCTAssertTrue(liming.label.hasSuffix(", 5.1"), liming.label)
+        XCTAssertEqual(liuyang.frame.minX, liuyangBefore.minX, accuracy: 1)
+        XCTAssertEqual(liuyang.frame.minY, liuyangBefore.minY, accuracy: 1)
+
+        // They have had enough: a second tap ends them with the last clean run, and the
+        // tile stays where it was — so does the one the coach may be reaching for next.
+        Thread.sleep(forTimeInterval: 1.0)
+        liming.tap()
+        XCTAssertTrue(waitUntil(timeout: 5) { liming.label == "7 李明, Finished, 5.1" })
+        XCTAssertEqual(liming.frame.minX, limingBefore.minX, accuracy: 1)
+        XCTAssertEqual(liming.frame.minY, limingBefore.minY, accuracy: 1)
+        XCTAssertEqual(liuyang.frame.minX, liuyangBefore.minX, accuracy: 1)
+        XCTAssertEqual(liuyang.frame.minY, liuyangBefore.minY, accuracy: 1)
+        XCTAssertTrue(app.staticTexts["1 of 10 done"].waitForExistence(timeout: 5))
+
+        // Undo takes the finish back and leaves the tap that was meant.
+        app.buttons["field_test_live_undo"].tap()
+        XCTAssertTrue(waitUntil(timeout: 5) { liming.label.contains("Infraction 1/3") })
+        XCTAssertTrue(app.staticTexts["0 of 10 done"].waitForExistence(timeout: 5))
+
+        // Done for good, then the sitting is ended; the rest is left unscored.
+        Thread.sleep(forTimeInterval: 1.0)
+        liming.tap()
+        XCTAssertTrue(waitUntil(timeout: 5) { liming.label == "7 李明, Finished, 5.1" })
+        pause.tap()
+        XCTAssertTrue(waitUntil(timeout: 5) { pause.label == "Pause" })
+        app.buttons["field_test_live_stop"].tap()
+        let drop = app.buttons["End without scoring the rest"]
+        XCTAssertTrue(drop.waitForExistence(timeout: 5))
+        drop.tap()
+
+        // Saving keeps the page and offers what the results are for.
+        let save = app.buttons["field_test_save_button"]
+        XCTAssertTrue(waitUntil(timeout: 10) { save.exists && save.isEnabled })
+        save.tap()
+        let plan = app.buttons["field_test_plan_hit"]
+        XCTAssertTrue(waitUntil(timeout: 10) { plan.exists })
+        XCTAssertTrue(app.buttons["field_test_results_done"].exists)
+
+        // The generator opens on the athletes of the sitting; the seeded squad makes three lanes.
+        plan.tap()
+        let lanes = app.staticTexts["hit_lane_count"]
+        XCTAssertTrue(lanes.waitForExistence(timeout: 10))
+        XCTAssertEqual(lanes.label, "3")
+        let banner = app.descendants(matching: .any).matching(identifier: "hit_fresh_banner").firstMatch
+        XCTAssertTrue(banner.exists)
+        XCTAssertTrue(banner.label.contains("10 athletes"))
+
+        // Back to the results, and out to the setup.
+        app.buttons["hit_close"].tap()
+        let done = app.buttons["field_test_results_done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
+        XCTAssertTrue(app.buttons["field_test_start_button"].waitForExistence(timeout: 10))
+    }
+
+    func testThirtyFifteenIsFourProtocolsToPickFromAndTheOneFromTenRunsThirtyStages() throws {
+        let app = launchApp(additionalArguments: ["-ui_testing_seed_roster", "-ui_testing_open_field_tests"])
+        let start = app.buttons["field_test_start_button"]
+        XCTAssertTrue(waitUntil(timeout: 10) { start.exists && start.isEnabled })
+
+        // The 30-15 family: one tile per protocol, each a recording of its own.
+        app.buttons.matching(identifier: "field_test_family_picker").element(boundBy: 1).tap()
+        for variant in ["ift_28m", "ift_28m_10", "ift_40m", "ift_40m_10"] {
+            XCTAssertTrue(app.buttons["field_test_variant_\(variant)"].waitForExistence(timeout: 5), variant)
+        }
+        app.buttons["field_test_variant_ift_28m"].tap()
+        // The chosen protocol states its own start and steps before the start button is touched.
+        XCTAssertTrue(waitUntil(timeout: 5) {
+            app.staticTexts["field_test_speeds"].label.contains("8 · 8.5 · 9 · 9.5 · … 24.5")
+        })
+        app.buttons["field_test_variant_ift_28m_10"].tap()
+        XCTAssertTrue(waitUntil(timeout: 5) {
+            app.staticTexts["field_test_speeds"].label.contains("10 · 10.5 · 11 · 11.5 · … 24.5")
+        }, app.staticTexts["field_test_speeds"].label)
+        // Its rule is three zones in a row, on the board before the start.
+        XCTAssertTrue(app.staticTexts["field_test_out_count"].label.contains("3 zones"))
+
+        start.tap()
+        let pause = app.buttons["field_test_live_pause"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 15))
+        let skip = app.buttons["field_test_live_skip_voice"]
+        if skip.waitForExistence(timeout: 2) { skip.tap() }
+        XCTAssertTrue(waitUntil(timeout: 10) {
+            app.staticTexts["field_test_live_rule"].label.contains("3 zones")
+        })
+        // Started at 10, it runs the recording's thirty stages.
+        let stages = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Stage 1/30'")).firstMatch
+        XCTAssertTrue(waitUntil(timeout: 10) { stages.exists }, "started at 10 km/h it has 30 stages")
+        app.buttons["field_test_live_stop"].tap()
+        let drop = app.buttons["End without scoring the rest"]
+        XCTAssertTrue(drop.waitForExistence(timeout: 5))
+    }
+
+    func testTheSevenBeepTestsAreAllThereAndEachStatesItsCourt() throws {
+        let app = launchApp(additionalArguments: ["-ui_testing_seed_roster", "-ui_testing_open_field_tests"])
+        XCTAssertTrue(waitUntil(timeout: 10) { app.buttons["field_test_start_button"].exists })
+        app.buttons.matching(identifier: "field_test_family_picker").element(boundBy: 2).tap()
+        for variant in ["srbt_28m", "srbt_28_7m", "srbt_20m", "srbt_20m_1_2s", "srbt_20m_original", "srbt_16m", "srbt_30m"] {
+            XCTAssertTrue(app.buttons["field_test_variant_\(variant)"].waitForExistence(timeout: 5), variant)
+        }
+        // All seven start at 10 and step 0.5, up to 22; the original allows no time for a turn.
+        XCTAssertTrue(waitUntil(timeout: 5) {
+            app.staticTexts["field_test_speeds"].label.contains("10 · 10.5 · 11 · 11.5 · … 22")
+        }, app.staticTexts["field_test_speeds"].label)
+        app.buttons["field_test_variant_srbt_20m_original"].tap()
+        XCTAssertTrue(waitUntil(timeout: 5) {
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'no time allowed a turn'")).firstMatch.exists
+        })
     }
 
     func testPaceAddPlanDoesNotClearExistingGroups() throws {

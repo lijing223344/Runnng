@@ -74,8 +74,9 @@ struct FieldTestHistoryView: View {
     }
 
     private func reload() {
-        athletes = Dictionary(StorageManager.shared.loadAthletes().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        sessions = FieldTestReport.sessions(from: StorageManager.shared.loadFieldTestResults())
+        let roster = StorageManager.shared.loadAthletes()
+        athletes = Dictionary(roster.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        sessions = FieldTestReport.sessions(from: StorageManager.shared.loadFieldTestResults(), athletes: roster)
     }
 }
 
@@ -129,6 +130,7 @@ struct FieldTestSessionDetailView: View {
     @State var athletes: [UUID: Athlete] = [:]
     @State var earlier: [FieldTestResult] = []
     @State var showsDelete = false
+    @State var showsGenerator = false
 
     var body: some View {
         ZStack {
@@ -145,9 +147,39 @@ struct FieldTestSessionDetailView: View {
                 }
                 .padding(.horizontal, DS.Space.page)
                 .padding(.top, DS.Space.sm)
-                .padding(.bottom, DS.Space.xxxl)
+                .padding(.bottom, DS.Space.md)
                 .dsReadableColumn(680)
                 .frame(maxWidth: .infinity)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !results.isEmpty {
+                Button { showsGenerator = true } label: {
+                    Text("field_test_plan_hit".localized)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(DS.Colors.bg)
+                        .frame(maxWidth: 680)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .background(
+                            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                                .fill(DS.Colors.hitInk)
+                        )
+                        .padding(.horizontal, DS.Space.page)
+                        .padding(.vertical, DS.Space.md)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(ScaleButtonStyle())
+                .accessibilityIdentifier("field_test_plan_hit")
+                .background(DS.Colors.bg)
+            }
+        }
+        // These athletes again, on whatever speeds the roster holds for them now.
+        .fullScreenCover(isPresented: $showsGenerator) {
+            NavigationStack {
+                HITGeneratorView(preselected: Set(results.map(\.athleteID)),
+                                 banner: String(format: "hit_from_test_banner".localized, session.kind.nameKey.localized, results.count),
+                                 onClose: { showsGenerator = false })
             }
         }
         .navigationTitle(session.kind.nameKey.localized)

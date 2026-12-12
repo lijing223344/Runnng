@@ -77,15 +77,16 @@ nonisolated struct FieldTestReadout: Sendable {
             case .intermittentFitness:
                 readout.elapsedInRun = elapsed
                 let time = segment.startTime + elapsed
-                let lines = test.cues.compactMap { cue -> TimeInterval? in
+                // The start tone is a cue too: the ring fills from the last sound to the next.
+                let lines = [segment.startTime] + test.cues.compactMap { cue -> TimeInterval? in
                     guard case .beep = cue.kind,
                           cue.time >= segment.startTime, cue.time < segment.endTime else { return nil }
                     return cue.time
                 }
                 if let next = lines.first(where: { $0 > time + 1e-9 }) {
+                    let previous = lines.last(where: { $0 <= time + 1e-9 }) ?? segment.startTime
                     readout.remaining = next - time
-                    // Every line is one beep interval after the last.
-                    readout.total = lines.count > 1 ? lines[1] - lines[0] : next - segment.startTime
+                    readout.total = next - previous
                 } else {
                     readout.waitsFor = .stageEnd
                     readout.remaining = max(0, progress.remainingInPhase)

@@ -6,26 +6,56 @@ import UIKit
 
 extension FieldTestFamily {
     var labelKey: String { "field_test_family_" + rawValue }
+    /// The live screen's line on what ends an athlete and what is then recorded;
+    /// takes the number of missed lines that ends them.
+    var ruleKey: String { "field_test_live_rule_" + rawValue }
+    /// The warning on a tile, as the number counted over the number that ends them.
+    var warningKey: String { "field_test_live_warn_" + rawValue }
+    /// What saving this test's results writes into the roster, and what it leaves alone.
+    var linkNoteKey: String { "field_test_link_note_" + rawValue }
+    /// The rule as the setup screen states it with the coach's number; takes the count.
+    var outCountKey: String { "field_test_out_count_" + rawValue }
 }
 
 extension FieldTestKind {
     /// The short name used on a chip: "恢复 1 级", "28 m 篮球场".
     var shortNameKey: String { "field_test_short_" + rawValue }
 
-    /// The variant's family-specific description, with its court and rest filled in.
+    /// The variant's family-specific description, with its court, rest, starting
+    /// speed and the number of missed lines that ends an athlete filled in.
     @MainActor
-    var detail: String {
+    func detail(beforeOut misses: Int) -> String {
         switch family {
         case .yoyo:
             let rest = Int(FieldTestProtocol.of(self).segments.first?.rest ?? 0)
-            return "field_test_detail_yoyo".localized(with: rest)
+            return "field_test_detail_yoyo".localized(with: rest, misses)
         case .intermittentFitness:
-            let court = self == .ift28m ? 28 : 40
-            return "field_test_detail_ift".localized(with: court, court / 2)
+            let court = self == .ift28m || self == .ift28m10 ? 28 : 40
+            return "field_test_detail_ift".localized(with: court, FieldTestLook.speed(FieldTestIFTTable.startSpeed(iftStartSpeed)), court / 2, misses)
         case .shuttleBeep:
             let length = FieldTestProtocol.of(self).segments.first?.distance ?? 20
-            return "field_test_detail_srbt".localized(with: FieldTestLook.speed(length))
+            if beepTest.turnAllowance == 0 {
+                return "field_test_detail_srbt_plain".localized(with: FieldTestLook.speed(length), misses)
+            }
+            return "field_test_detail_srbt".localized(with: FieldTestLook.speed(length), FieldTestLook.speed(beepTest.turnAllowance), misses)
         }
+    }
+
+    /// The speeds a test runs through, as the coach reads them off a plan: the
+    /// first few steps, the last speed, how many stages, and how long the lot takes.
+    @MainActor
+    func speedLine() -> String {
+        let test = FieldTestProtocol.of(self)
+        let speeds = test.stages.reduce(into: [Double]()) { list, stage in
+            if list.last != stage.speedKmh { list.append(stage.speedKmh) }
+        }
+        let shown = speeds.count > 6 ? Array(speeds.prefix(4)) + [speeds[speeds.count - 1]] : speeds
+        let text = shown.enumerated().map { index, speed in
+            (index == 4 ? "… " : "") + FieldTestLook.speed(speed)
+        }.joined(separator: " · ") + " km/h"
+        return "field_test_speeds".localized(with: text)
+            + "\n" + "field_test_speeds_stages".localized(with: speeds.count)
+            + " · " + "field_test_speeds_length".localized(with: FieldTestLook.clock(test.endTime + test.leadIn))
     }
 }
 
@@ -48,6 +78,12 @@ nonisolated enum FieldTestLook {
     /// One decimal whatever the size, so the ring never changes width.
     static func seconds(_ time: TimeInterval) -> String {
         String(format: "%.1f", max(0, time))
+    }
+
+    /// "28:45" for a length of time.
+    static func clock(_ time: TimeInterval) -> String {
+        let total = max(0, Int(time.rounded()))
+        return String(format: "%d:%02d", total / 60, total % 60)
     }
 
     /// "+80", "−40" with a true minus sign.
@@ -78,6 +114,34 @@ extension FieldTestLook {
     static func dayAndTime(_ date: Date) -> String {
         date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(LocalizationManager.shared.locale))
     }
+
+    /// How old a figure is, in a word where it can be — "today", "yesterday",
+    /// "3 days ago" — and past a month, the day itself. Empty for no date.
+    @MainActor
+    static func age(_ date: Date?) -> String {
+        guard let date else { return "" }
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return "age_today".localized }
+        if calendar.isDateInYesterday(date) { return "age_yesterday".localized }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: Date())).day ?? 0
+        if days > 0, days < 30 { return "age_days".localized(with: days) }
+        return date.formatted(Date.FormatStyle(date: .numeric, time: .omitted).locale(LocalizationManager.shared.locale))
+    }
+
+    /// "MAS 4.44 · 3 days ago", or just the speed when its day is not known. A MAS
+    /// assumed from the 30-15 is shown as the estimate it is, as old as that 30-15.
+    @MainActor
+    static func measured(_ marker: HITMarker, of athlete: Athlete) -> String {
+        let markers = athlete.markers
+        let figure: (speed: Double?, date: Date?, estimated: Bool) = switch marker {
+        case .mas: (markers.effectiveMAS, athlete.masTestedAt ?? athlete.viftTestedAt, markers.masIsEstimated)
+        case .mss: (athlete.mss, athlete.mssTestedAt, false)
+        case .vift: (athlete.vift, athlete.viftTestedAt, false)
+        }
+        guard let speed = figure.speed else { return "hit_missing_short".localized(with: marker.title) }
+        let age = age(figure.date)
+        return marker.title + (figure.estimated ? "≈" : " ") + decimal(speed) + (age.isEmpty ? "" : " · " + age)
+    }
 }
 
 // MARK: - Session state
@@ -94,25 +158,50 @@ final class FieldTestSessionModel: ObservableObject {
     var athletes: [Athlete] = []
     var kind: FieldTestKind = .yoyoIR1
     private var toastTask: Task<Void, Never>?
+    /// Wall-clock time of the last tap that counted, per athlete.
+    private var lastTaps: [UUID: Date] = [:]
+    /// A tap this soon after the last one on the same tile is a thumb that bounced,
+    /// not the coach saying the athlete has had enough.
+    private static let bounceWindow: TimeInterval = 0.8
 
-    func configure(kind: FieldTestKind, athletes: [Athlete]) {
-        self.kind = kind
-        self.athletes = athletes
-        board = FieldTestFinishBoard(test: .of(kind), athleteIDs: athletes.map(\.id))
+    func configure(kind: FieldTestKind, athletes: [Athlete], beforeOut missesBeforeOut: Int? = nil) {
+        configure(protocol: .of(kind), athletes: athletes, beforeOut: missesBeforeOut)
+    }
+
+    /// The protocol as it is being played, so a 30-15 started at 10 km/h is scored
+    /// on the stages it actually runs.
+    func configure(protocol test: FieldTestProtocol, athletes: [Athlete], beforeOut missesBeforeOut: Int? = nil) {
+        kind = test.kind
+        self.athletes = Athlete.inTileOrder(athletes)
+        board = FieldTestFinishBoard(test: test, athleteIDs: self.athletes.map(\.id), beforeOut: missesBeforeOut)
         startedAt = Date()
     }
 
-    /// The athlete was not on the line for a beep.
-    func miss(_ athleteID: UUID, at time: TimeInterval) -> Bool {
-        guard !isStopped else { return false }
-        return !board.miss(athleteID, at: time).isIgnored
+    /// The athlete was not on the line for a beep; tapped again for the same line, they are done.
+    /// `now` is when the thumb came down, to tell a second tap from a bounce.
+    func miss(_ athleteID: UUID, at time: TimeInterval, now: Date = Date()) -> FieldTestFinishBoard.Outcome {
+        guard !isStopped else { return .ignored }
+        if let last = lastTaps[athleteID], now.timeIntervalSince(last) < Self.bounceWindow { return .ignored }
+        let outcome = board.miss(athleteID, at: time)
+        if outcome.isIgnored, board.misses(of: athleteID) != nil {
+            // Tapped again to be done, but no run is clean yet to score.
+            showToast("field_test_live_first_shuttle".localized)
+        }
+        if !outcome.isIgnored { lastTaps[athleteID] = now }
+        return outcome
+    }
+
+    /// They give up, or the coach takes them off. Nil while nothing is done yet.
+    @discardableResult
+    func withdrawFinish(_ athleteID: UUID, at time: TimeInterval) -> FieldTestFinishBoard.Finish? {
+        guard !isStopped else { return nil }
+        return board.withdraw(athleteID, at: time)
     }
 
     /// They give up, or the coach takes them off. False while nothing is done yet.
     @discardableResult
     func withdraw(_ athleteID: UUID, at time: TimeInterval) -> Bool {
-        guard !isStopped else { return false }
-        return board.withdraw(athleteID, at: time) != nil
+        withdrawFinish(athleteID, at: time) != nil
     }
 
     @discardableResult

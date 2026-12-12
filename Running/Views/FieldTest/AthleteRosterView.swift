@@ -233,11 +233,12 @@ private struct AthleteRow: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 if athlete.mas != nil || athlete.mss != nil || athlete.vift != nil {
+                    // Each speed with its day; two lines rather than a squeezed one.
                     Text(markersLine)
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(DS.Colors.textTertiary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -246,10 +247,11 @@ private struct AthleteRow: View {
     }
 
     private var markersLine: String {
-        func show(_ title: String, _ speed: Double?) -> String {
-            title + " " + (speed.map { FieldTestLook.decimal($0) } ?? "—")
-        }
-        return [show("MAS", athlete.mas), show("MSS", athlete.mss), show("VIFT", athlete.vift)].joined(separator: " · ")
+        [HITMarker.mas, .mss, .vift].map { marker in
+            guard let speed = athlete.speed(marker) else { return marker.title + " —" }
+            let age = FieldTestLook.age(athlete.testedAt(marker))
+            return marker.title + " " + FieldTestLook.decimal(speed) + (age.isEmpty ? "" : " (" + age + ")")
+        }.joined(separator: " · ")
     }
 
     private var summary: String {
@@ -360,20 +362,31 @@ struct AthleteDetailView: View {
         let markers = athlete.markers
         let reserve = markers.mss.flatMap { mss in markers.effectiveMAS.map { mss - $0 } }
         return HStack(alignment: .top, spacing: 0) {
-            marker("MAS", markers.effectiveMAS, estimated: markers.masIsEstimated)
+            // A MAS assumed from the 30-15 is as old as that 30-15.
+            marker("MAS", markers.effectiveMAS, date: athlete.masTestedAt ?? athlete.viftTestedAt, estimated: markers.masIsEstimated)
             markerDivider
-            marker("MSS", markers.mss)
+            marker("MSS", markers.mss, date: athlete.mssTestedAt)
             markerDivider
-            marker("VIFT", markers.vift)
+            marker("VIFT", markers.vift, date: athlete.viftTestedAt)
             markerDivider
-            marker("ASR", reserve)
+            marker("ASR", reserve, date: Self.older(athlete.mssTestedAt, athlete.masTestedAt))
         }
         .padding(.vertical, DS.Space.lg)
         .dsCard(radius: DS.Radius.lg, padding: 0)
         .accessibilityIdentifier("athlete_markers_card")
     }
 
-    private func marker(_ title: String, _ speed: Double?, estimated: Bool = false) -> some View {
+    /// A figure worked out from two speeds is as old as the older of them.
+    private static func older(_ first: Date?, _ second: Date?) -> Date? {
+        switch (first, second) {
+        case let (first?, second?): return min(first, second)
+        case let (first?, nil): return first
+        case let (nil, second?): return second
+        default: return nil
+        }
+    }
+
+    private func marker(_ title: String, _ speed: Double?, date: Date?, estimated: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: DS.Space.xxs) {
             Text(speed.map { FieldTestLook.decimal($0) } ?? "—")
                 .font(DS.Typo.figure)
@@ -392,6 +405,12 @@ struct AthleteDetailView: View {
                 }
             }
             .lineLimit(1)
+            // How old the figure is; an empty line keeps the four figures level.
+            Text(FieldTestLook.age(date))
+                .font(.system(size: 10))
+                .foregroundStyle(DS.Colors.textHint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, DS.Space.lg)
@@ -760,9 +779,15 @@ struct AthleteEditorSheet: View {
                 StorageManager.shared.upsertAthlete(athlete)
             }
         } else if case .edit(let athlete) = mode {
+            // A speed that changed was measured now; one left as it was keeps its day.
+            func measured(_ marker: HITMarker, _ text: String) -> Date? {
+                Self.speed(in: text) == athlete.speed(marker) ? athlete.testedAt(marker) : Date()
+            }
             StorageManager.shared.upsertAthlete(
                 Athlete(id: athlete.id, name: name, number: number,
                         mas: Self.speed(in: masText), mss: Self.speed(in: mssText), vift: Self.speed(in: viftText),
+                        masTestedAt: measured(.mas, masText), mssTestedAt: measured(.mss, mssText),
+                        viftTestedAt: measured(.vift, viftText),
                         createdAt: athlete.createdAt)
             )
         }

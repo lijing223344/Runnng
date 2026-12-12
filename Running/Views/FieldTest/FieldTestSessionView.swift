@@ -34,7 +34,8 @@ struct FieldTestSessionView: View {
 
     var body: some View {
         NavigationStack {
-            FieldTestLiveView(kind: launch.kind, audio: audio, model: model, onOver: { showsResults = true })
+            FieldTestLiveView(kind: launch.kind, audio: audio, model: model, onOver: { showsResults = true },
+                              onCancel: { audio.stop(); dismiss() })
                 .navigationDestination(isPresented: $showsResults) {
                     FieldTestResultsView(kind: launch.kind, date: model.startedAt, participants: model.athletes,
                                          results: results, unscored: unscored, earlier: earlier,
@@ -47,7 +48,7 @@ struct FieldTestSessionView: View {
             audio.stop()
         }
         .task {
-            model.configure(kind: launch.kind, athletes: launch.athletes)
+            model.configure(protocol: audio.test, athletes: launch.athletes, beforeOut: launch.missesBeforeOut)
             earlier = StorageManager.shared.loadFieldTestResults()
             await audio.start()
         }
@@ -56,23 +57,45 @@ struct FieldTestSessionView: View {
 
 // MARK: - Live
 
-/// The running test: where the protocol is, and one tile per athlete still going.
+/// The running test: where the protocol is, and one tile per athlete — a tile
+/// that stays where it was laid out for the whole sitting.
 struct FieldTestLiveView: View {
     let kind: FieldTestKind
     @ObservedObject var audio: FieldTestAudioController
     @ObservedObject var model: FieldTestSessionModel
     /// The sitting is over and its results are ready.
     let onOver: () -> Void
+    /// Called off before the start tone: nothing ran, nothing to score.
+    let onCancel: () -> Void
 
     @State var showsStopDialog = false
 
     private var isPaused: Bool { audio.phase == .paused }
     private var acceptsTaps: Bool { audio.phase == .running || audio.phase == .paused }
 
-    private var finished: [(athlete: Athlete, finish: FieldTestFinishBoard.Finish)] {
-        model.athletes.compactMap { athlete in
-            model.board.finish(of: athlete.id).map { (athlete, $0) }
+    private func tileStates(at time: TimeInterval) -> [TileState] {
+        let board = model.board
+        let rule = board.rule
+        return model.athletes.map { athlete in
+            TileState(athlete: athlete, finish: board.finish(of: athlete.id),
+                      warnings: board.misses(of: athlete.id).map { rule.count(in: $0) } ?? 0,
+                      standing: board.standing(of: athlete.id, at: time), rule: rule)
         }
+    }
+
+    /// One athlete on the board, as the coach reads it at a glance.
+    private struct TileState {
+        var athlete: Athlete
+        var finish: FieldTestFinishBoard.Finish?
+        /// Missed lines the rule counts against them.
+        var warnings: Int
+        /// The last run they got through clean: what a stop right now would record.
+        var standing: FieldTestScore
+        var rule: FieldTestFinishBoard.Rule
+
+        var isDone: Bool { finish != nil }
+        /// A warning that leaves one more before the rule takes them out.
+        var isLastWarning: Bool { !isDone && warnings >= rule.beforeOut - 1 }
     }
 
     var body: some View {
@@ -84,7 +107,8 @@ struct FieldTestLiveView: View {
                 live
             }
         }
-        .overlay(alignment: .top) { toast }
+        // Above the controls, not over the readout: it now speaks at every exit.
+        .overlay(alignment: .bottom) { toast.padding(.bottom, 92) }
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
         .confirmationDialog("field_test_stop_title".localized, isPresented: $showsStopDialog, titleVisibility: .visible) {
@@ -103,9 +127,11 @@ struct FieldTestLiveView: View {
         }
         .onChange(of: model.board.isEveryoneDone) { _, done in
             // The last athlete is out: let the last tone land before collecting.
+            // An undo inside that moment puts them back, and the sitting goes on.
             guard done, audio.phase == .running else { return }
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(0.9))
+                guard model.board.isEveryoneDone, !model.isStopped else { return }
                 endSitting()
             }
         }
@@ -130,6 +156,30 @@ struct FieldTestLiveView: View {
                 }
             }
             .frame(height: 3)
+            // A way out as well as a shortcut: nothing else on this screen takes a tap.
+            Button { audio.skipSpeech() } label: {
+                Text("field_test_live_skip_voice".localized)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(DS.Colors.textPrimary)
+                    .padding(.horizontal, DS.Space.lg)
+                    .frame(height: 44)
+                    .background(
+                        RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                            .fill(DS.Colors.field)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("field_test_live_skip_voice")
+            // Called off: nothing has run yet, so there is nothing to score or save.
+            Button(action: onCancel) {
+                Text("field_test_live_cancel".localized)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(DS.Colors.textSecondary)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("field_test_live_cancel")
         }
         .padding(DS.Space.xxl)
         .dsCard(color: DS.Colors.card, radius: DS.Radius.xl)
@@ -181,6 +231,7 @@ struct FieldTestLiveView: View {
                     Text(phaseText(progress.phase))
                         .font(DS.Typo.meta)
                         .foregroundStyle(progress.phase == .resting ? DS.Colors.rest : FieldTestLook.ink)
+                        .accessibilityIdentifier("field_test_live_phase")
                 }
                 Spacer(minLength: DS.Space.sm)
                 VStack(alignment: .trailing, spacing: DS.Space.xxs) {
@@ -218,6 +269,11 @@ struct FieldTestLiveView: View {
                 Text("field_test_live_no_audio".localized)
                     .font(DS.Typo.meta)
                     .foregroundStyle(DS.Colors.warning)
+            } else if audio.voiceDropped {
+                Text("field_test_live_no_voice".localized)
+                    .font(DS.Typo.meta)
+                    .foregroundStyle(DS.Colors.warning)
+                    .accessibilityIdentifier("field_test_live_no_voice")
             }
         }
         .dsCard(color: DS.Colors.card, radius: DS.Radius.lg)
@@ -254,8 +310,7 @@ struct FieldTestLiveView: View {
     }
 
     private var elapsedText: String {
-        let total = max(0, Int((audio.currentTime + audio.test.leadIn).rounded()))
-        return String(format: "%d:%02d", total / 60, total % 60)
+        FieldTestLook.clock(audio.currentTime + audio.test.leadIn)
     }
 
     private func phaseText(_ phase: FieldTestProgress.Phase) -> String {
@@ -294,61 +349,42 @@ struct FieldTestLiveView: View {
     // MARK: Athletes
 
     private func athletesSection(wide: Bool) -> some View {
-        let running = model.board.running.compactMap { id in model.athletes.first { $0.id == id } }
-        let done = finished
+        let tiles = tileStates(at: audio.currentTime)
+        let done = tiles.filter(\.isDone).count
+        let rule = model.board.rule
         let columns = [GridItem(.adaptive(minimum: wide ? 132 : 96), spacing: DS.Space.sm)]
         return VStack(alignment: .leading, spacing: DS.Space.md) {
-            HStack(spacing: DS.Space.md) {
-                Text("field_test_live_miss_hint".localized)
+            HStack(alignment: .firstTextBaseline, spacing: DS.Space.sm) {
+                Text("field_test_live_athletes".localized)
                     .font(DS.Typo.sectionLabel)
                     .foregroundStyle(DS.Colors.textTertiary)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.8)
+                Text("field_test_live_done_count".localized(with: done, tiles.count))
+                    .font(DS.Typo.meta)
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Colors.textTertiary)
                 Spacer(minLength: DS.Space.sm)
                 // Always laid out: appearing on the first tap would push every tile down.
                 undoButton
             }
+            // What ends an athlete in this test, and what gets recorded when it does.
+            Text((kind.family.ruleKey).localized(with: rule.beforeOut))
+                .font(DS.Typo.meta)
+                .foregroundStyle(DS.Colors.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("field_test_live_rule")
+            Text("field_test_live_miss_hint".localized)
+                .font(DS.Typo.meta)
+                .foregroundStyle(DS.Colors.textTertiary)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
 
             // Three across keeps a squad of fifteen on one screen under the hero.
-            // The finished strip sits below the grid so that an athlete going
-            // out never moves the tile the coach is reaching for.
+            // An athlete who is done keeps their tile, dimmed with the score: a
+            // tile taken away would pull the rest a place across, under the
+            // thumb headed for someone else.
             LazyVGrid(columns: columns, spacing: DS.Space.sm) {
-                ForEach(running) { athlete in
-                    tile(athlete)
-                }
-            }
-
-            if !done.isEmpty {
-                VStack(alignment: .leading, spacing: DS.Space.xs) {
-                    Text("field_test_live_done".localized(with: done.count))
-                        .font(DS.Typo.meta)
-                        .foregroundStyle(DS.Colors.textTertiary)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: DS.Space.xs) {
-                            ForEach(done, id: \.athlete.id) { athlete, finish in
-                                HStack(spacing: DS.Space.xs) {
-                                    Text(athlete.label)
-                                        .foregroundStyle(DS.Colors.textSecondary)
-                                    Text(FieldTestLook.headline(finish.score))
-                                        .monospacedDigit()
-                                        .foregroundStyle(FieldTestLook.ink)
-                                    if finish.withdrew {
-                                        Text("field_test_live_withdrew".localized)
-                                            .foregroundStyle(DS.Colors.textTertiary)
-                                    }
-                                }
-                                .font(.system(size: 12, weight: .medium))
-                                .lineLimit(1)
-                                .padding(.horizontal, DS.Space.sm + 2)
-                                .padding(.vertical, DS.Space.xs)
-                                .background(
-                                    RoundedRectangle(cornerRadius: DS.Radius.sm + 3, style: .continuous)
-                                        .fill(DS.Colors.cardHover)
-                                )
-                            }
-                        }
-                    }
-                    .accessibilityIdentifier("field_test_live_done_strip")
+                ForEach(tiles, id: \.athlete.id) { tile in
+                    self.tile(tile)
                 }
             }
         }
@@ -378,48 +414,69 @@ struct FieldTestLiveView: View {
         .accessibilityIdentifier("field_test_live_undo")
     }
 
-    private func tile(_ athlete: Athlete) -> some View {
-        let misses = model.board.misses(of: athlete.id)
-        let isCloseToOut = (misses?.consecutive ?? 0) >= 2 || (kind.family == .yoyo && (misses?.total ?? 0) >= 1)
+    private func tile(_ state: TileState) -> some View {
+        let athlete = state.athlete
+        let isDone = state.isDone
+        let warned = state.warnings > 0
+        let accent: Color = state.isLastWarning ? DS.Colors.error : DS.Colors.warning
+        let status = statusText(state)
+        let figure = state.standing.isValid ? FieldTestLook.headline(state.standing) : ""
         return VStack(alignment: .leading, spacing: DS.Space.xxs) {
-            Text(athlete.label)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(DS.Colors.textPrimary)
+            HStack(alignment: .firstTextBaseline, spacing: DS.Space.xxs) {
+                Text(athlete.label)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(isDone ? DS.Colors.textSecondary : DS.Colors.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Spacer(minLength: 0)
+                // Their last clean run, live: what a stop right now would record.
+                // Dim while they run, in ink once it is their result.
+                Text(figure)
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(isDone ? FieldTestLook.ink : DS.Colors.textTertiary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            // A row of its own: in three columns the warning count was the
+            // one thing the coach needed and the only thing that got cut.
+            Text(status)
+                .font(.system(size: 12, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(warned ? accent : (isDone ? DS.Colors.textSecondary : DS.Colors.textTertiary))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-            Text(statusText(misses))
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(misses == nil ? DS.Colors.textTertiary : (isCloseToOut ? DS.Colors.error : DS.Colors.warning))
-                .lineLimit(1)
         }
         .padding(.horizontal, DS.Space.md)
         .padding(.vertical, DS.Space.sm + 2)
         .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                .fill(misses == nil ? DS.Colors.field : DS.Colors.cardHover)
+                .fill(!warned && !isDone ? DS.Colors.field : DS.Colors.cardHover)
         )
         .overlay(
             RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                .stroke(misses == nil ? DS.Colors.border : (isCloseToOut ? DS.Colors.error : DS.Colors.warning).opacity(0.45), lineWidth: 1)
+                .stroke(warned ? accent.opacity(0.45) : DS.Colors.border, lineWidth: 1)
         )
+        .opacity(isDone ? 0.7 : 1)
         .contentShape(Rectangle())
-        .onTapGesture { miss(athlete) }
-        .onLongPressGesture(minimumDuration: 0.5) { withdraw(athlete) }
+        .onTapGesture { if !isDone { miss(athlete) } }
+        .onLongPressGesture(minimumDuration: 0.5) { if !isDone { withdraw(athlete) } }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(athlete.label + ", " + statusText(misses))
-        .accessibilityAddTraits(.isButton)
-        .accessibilityHint("field_test_live_miss_hint".localized)
-        .accessibilityAction { miss(athlete) }
-        .accessibilityAction(named: Text("field_test_live_withdraw".localized)) { withdraw(athlete) }
+        .accessibilityLabel(athlete.label + ", " + status + (figure.isEmpty ? "" : ", " + figure))
+        .accessibilityAddTraits(isDone ? [] : .isButton)
+        .accessibilityHint(isDone ? "" : "field_test_live_miss_hint".localized)
+        .accessibilityAction { if !isDone { miss(athlete) } }
+        .accessibilityAction(named: Text("field_test_live_withdraw".localized)) { if !isDone { withdraw(athlete) } }
         .accessibilityIdentifier("field_test_tile_\(athlete.name)")
     }
 
-    private func statusText(_ misses: (total: Int, consecutive: Int)?) -> String {
-        guard let misses else { return "field_test_live_running".localized }
-        return kind.family == .yoyo
-            ? "field_test_live_misses".localized(with: misses.total)
-            : "field_test_live_streak".localized(with: misses.consecutive)
+    private func statusText(_ state: TileState) -> String {
+        if state.isDone {
+            return state.standing.isValid ? "field_test_live_finished".localized : "field_test_live_no_score".localized
+        }
+        guard state.warnings > 0 else { return "field_test_live_running".localized }
+        return (kind.family.warningKey).localized(with: state.warnings, state.rule.beforeOut)
     }
 
     private var toast: some View {
@@ -438,8 +495,8 @@ struct FieldTestLiveView: View {
                         RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                             .stroke(DS.Colors.border, lineWidth: 1)
                     )
-                    .padding(.top, DS.Space.sm)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .padding(.bottom, DS.Space.sm)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                     .allowsHitTesting(false)
             }
         }
@@ -483,14 +540,30 @@ struct FieldTestLiveView: View {
     // MARK: Actions
 
     private func miss(_ athlete: Athlete) {
-        guard acceptsTaps, model.miss(athlete.id, at: audio.currentTime) else { return }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        guard acceptsTaps else { return }
+        switch model.miss(athlete.id, at: audio.currentTime) {
+        case .finished(let finish):
+            announce(athlete, finish)
+        case .marked:
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        // A bounce, or a second tap with nothing clean to score yet (a toast says so).
+        case .ignored:
+            break
+        }
+    }
+
+    /// The rule or the coach ended them: say what was recorded, once.
+    private func announce(_ athlete: Athlete, _ finish: FieldTestFinishBoard.Finish) {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        model.showToast(finish.score.isValid
+            ? "field_test_live_scored_toast".localized(with: athlete.label, FieldTestLook.headline(finish.score))
+            : "field_test_live_unscored_toast".localized(with: athlete.label))
     }
 
     private func withdraw(_ athlete: Athlete) {
         guard acceptsTaps else { return }
-        if model.withdraw(athlete.id, at: audio.currentTime) {
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        if let finish = model.withdrawFinish(athlete.id, at: audio.currentTime) {
+            announce(athlete, finish)
         } else {
             model.showToast("field_test_live_first_shuttle".localized)
         }
