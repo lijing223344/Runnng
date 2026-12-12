@@ -257,7 +257,8 @@ struct FieldTestPrintSheet: View {
                 return FieldTestLook.decimal(kmh) + " · " + FieldTestLook.decimal(kmh / 3.6)
             }
             return [name, number, result, distance, vo2, estimate]
-        case .yoyo: return [name, number, result, distance, vo2, note]
+        case .yoyo where kind == .yoyoIR2: return [name, number, result, distance, vo2, note]
+        case .yoyo: return [name, number, result, distance, note]
         case .intermittentFitness, .shuttleBeep: return [name, number, result, speed, mas, note]
         }
     }
@@ -265,9 +266,9 @@ struct FieldTestPrintSheet: View {
     private var footNote: String {
         switch kind.family {
         case .yoyo where kind == .yoyoIR1: return "print_sheet_note_yoyo".localized + "\n" + "field_test_ir1_estimate".localized
-        case .yoyo: return "print_sheet_note_yoyo".localized
+        case .yoyo: return (kind == .yoyoIR2 ? "print_sheet_note_yoyo" : "print_sheet_note_ie").localized
         case .intermittentFitness: return "print_sheet_note_ift".localized
-        case .shuttleBeep: return "print_sheet_note_srbt".localized
+        case .shuttleBeep: return "print_sheet_note_srbt".localized(with: FieldTestLook.speed(kind.beepTest.turnAllowance))
         }
     }
 

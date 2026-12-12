@@ -676,13 +676,13 @@ struct IntervalGroupCard: View {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: DS.Space.md) {
                         StatChip(icon: "figure.run", value: "\(group.runDistance)\("unit_meter_short".localized)")
-                        StatChip(icon: "clock", value: "\(group.runTime)\("sec_label".localized)/\(group.restTime)\("sec_label".localized)")
+                        StatChip(icon: "clock", value: "\(HITPlanBuilder.number((group.uniformRunSeconds * 100).rounded() / 100))\("sec_label".localized)/\(group.restTime)\("sec_label".localized)")
                         StatChip(icon: "speedometer", value: paceString)
                     }
                     VStack(alignment: .leading, spacing: DS.Space.xxs) {
                         HStack(spacing: DS.Space.md) {
                             StatChip(icon: "figure.run", value: "\(group.runDistance)\("unit_meter_short".localized)")
-                            StatChip(icon: "clock", value: "\(group.runTime)\("sec_label".localized)/\(group.restTime)\("sec_label".localized)")
+                            StatChip(icon: "clock", value: "\(HITPlanBuilder.number((group.uniformRunSeconds * 100).rounded() / 100))\("sec_label".localized)/\(group.restTime)\("sec_label".localized)")
                         }
                         StatChip(icon: "speedometer", value: paceString)
                     }
@@ -728,8 +728,7 @@ struct IntervalGroupCard: View {
 
     private var paceString: String {
         guard group.runDistance > 0, group.runTime > 0 else { return "--" }
-        let paceSeconds = Double(group.runTime) / Double(group.runDistance) * 1000
-        return String(format: "%d:%02d/km", Int(paceSeconds) / 60, Int(paceSeconds) % 60)
+        return TrainingIntensity.pacePerKilometre(seconds: group.meanRunSeconds, metres: Double(group.runDistance)) + "/km"
     }
 }
 
@@ -741,6 +740,7 @@ struct IntervalGroupEditorView: View {
     let onSave: (IntervalGroup) -> Void
     let isNew: Bool
 
+    @State private var didPrepareGroup = false
     @State private var runMin: Int = 0
     @State private var runSec: Int = 15
     @State private var restMin: Int = 0
@@ -789,6 +789,10 @@ struct IntervalGroupEditorView: View {
     }
 
     private var runTotalSecs: Int { max(1, runMin * 60 + runSec) }
+    private var pickerRunSeconds: Double {
+        // A pace-scaled copy may have fractional seconds even at 100% intensity.
+        runTotalSecs == group.runTime ? max(1, group.uniformRunSeconds) : Double(runTotalSecs)
+    }
     private var restTotalSecs: Int { max(0, restMin * 60 + restSec) }
     private var customRepeatsValid: Bool {
         !customRepeats.isEmpty && customRepeats.allSatisfy { $0.runTime > 0 && $0.restTime >= 0 }
@@ -812,7 +816,7 @@ struct IntervalGroupEditorView: View {
         if useCustomRepeats, !customRepeats.isEmpty {
             return customRepeats.map { max(0, $0.runTime) }.reduce(0, +) / Double(customRepeats.count)
         }
-        return Double(max(1, runTotalSecs))
+        return pickerRunSeconds
     }
 
     private func adjustedRunTimeForSelectedIntensity(_ baseRunTimeAtHundredPercent: Double) -> Double? {
@@ -842,22 +846,26 @@ struct IntervalGroupEditorView: View {
                             restTimeCard
                             repetitionsCard
                         }
+                        setCard
                         intensityCard
                         countdownCard
-                        setCard
                         livePaceRow
                         colorCard
                         soundCard
                     }
-                    .padding(.horizontal, 16)
+                    .frame(maxWidth: 660)
+                    .padding(.horizontal, DS.Space.page)
                     .padding(.top, 16)
                     .padding(.bottom, 40)
+                    .frame(maxWidth: .infinity)
                 }
                 .background(TrainingPageBackground())
                 .safeAreaInset(edge: .bottom) { editorBottomSaveBar }
                 .safeAreaInset(edge: .top, spacing: 0) { editorHeader }
                 .toolbar(.hidden, for: .navigationBar)
                 .onAppear {
+                    guard !didPrepareGroup else { return }
+                    didPrepareGroup = true
                     group = prepareGroupForEditor(group)
                     customRepeats = Array((group.customRepeats ?? []).prefix(IntervalPlanLimits.maxCustomRepeats))
                     syncPickersFromGroup()
@@ -1034,13 +1042,13 @@ struct IntervalGroupEditorView: View {
     }
 
     private var restTimeCard: some View {
-        EditorCard(title: "rest_time".localized, icon: "pause.circle.fill", iconColor: .gray) {
+        EditorCard(title: "hit_rest".localized, icon: "pause.circle.fill", iconColor: .gray) {
             durationEditor(min: $restMin, sec: $restSec, presets: [0, 15, 20, 30, 45, 60, 90], tint: .gray)
         }
     }
 
     private var repetitionsCard: some View {
-        EditorCard(title: "reps_label".localized, icon: "repeat", iconColor: DS.Colors.interval) {
+        EditorCard(title: "hit_reps".localized, icon: "repeat", iconColor: DS.Colors.interval) {
             VStack(spacing: 10) {
                 HStack(spacing: DS.Space.xxs) {
                     ForEach([4, 6, 8, 10, 12, 15], id: \.self) { value in
@@ -1050,39 +1058,12 @@ struct IntervalGroupEditorView: View {
                     }
                 }
 
-                Divider()
-
-                HStack {
-                    Text("custom".localized)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(DS.Colors.textSecondary)
-                    Spacer()
-                    HStack(spacing: 4) {
-                        FloatingIntInputField(
-                            placeholder: "10",
-                            title: "reps_label".localized,
-                            value: $group.repetitions,
-                            width: 60,
-                            minValue: 1,
-                            maxValue: IntervalPlanLimits.maxRepetitions,
-                            accessibilityIdentifier: "interval_quick_reps_field"
-                        )
-                        Text("repetitions".localized)
-                            .font(.system(size: 14))
-                            .foregroundStyle(DS.Colors.textSecondary)
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 12))
-                            .foregroundStyle(DS.Colors.textTertiary)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(DS.Colors.field)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .stroke(DS.Colors.fieldBorder, lineWidth: 1)
-                    )
-                }
+                FloatingIntInputField(
+                    placeholder: "10", title: "hit_reps".localized, value: $group.repetitions,
+                    minValue: 1, maxValue: IntervalPlanLimits.maxRepetitions,
+                    accessibilityIdentifier: "interval_quick_reps_field", planUnit: "repetitions".localized
+                )
+                .background(DS.Colors.field, in: RoundedRectangle(cornerRadius: DS.Radius.md))
             }
         }
     }
@@ -1244,7 +1225,7 @@ struct IntervalGroupEditorView: View {
                     Button {
                         guard canAddRepeat else { return }
                         let inherited = customRepeats.last
-                        let inheritedRun = inherited?.runTime ?? Double(max(1, runTotalSecs))
+                        let inheritedRun = inherited?.runTime ?? pickerRunSeconds
                         let inheritedRest = inherited?.restTime ?? Double(max(0, restTotalSecs))
                         customRepeats.append(
                             IntervalRepeatConfig(
@@ -1530,74 +1511,15 @@ struct IntervalGroupEditorView: View {
 
     private var setCard: some View {
         EditorCard(title: "set_loop".localized, icon: "square.stack.3d.up.fill", iconColor: DS.Colors.interval) {
-            VStack(spacing: 10) {
-                HStack {
-                    Text("set_count".localized)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(DS.Colors.textSecondary)
-                    Spacer()
-                    HStack(spacing: 4) {
-                        FloatingIntInputField(
-                            placeholder: "1",
-                            title: "set_count".localized,
-                            value: Binding(
-                                get: { group.setCount ?? 1 },
-                                set: { group.setCount = min(IntervalPlanLimits.maxSetCount, max(1, $0)) }
-                            ),
-                            width: 60,
-                            minValue: 1,
-                            maxValue: IntervalPlanLimits.maxSetCount
-                        )
-                        Text("set_unit".localized)
-                            .font(.system(size: 14))
-                            .foregroundStyle(DS.Colors.textSecondary)
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 12))
-                            .foregroundStyle(DS.Colors.textTertiary)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(DS.Colors.field)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .stroke(DS.Colors.fieldBorder, lineWidth: 1)
-                    )
-                }
-
-                HStack {
-                    Text("inter_set_rest".localized)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(DS.Colors.textSecondary)
-                    Spacer()
-                    HStack(spacing: 4) {
-                        FloatingDoubleInputField(
-                            placeholder: "0.00",
-                            title: "inter_set_rest".localized,
-                            value: Binding(
-                                get: { group.setRestTime ?? 0 },
-                                set: { group.setRestTime = min(IntervalPlanLimits.maxSetRestSeconds, max(0, $0)) }
-                            ),
-                            width: 70,
-                            minValue: 0,
-                            maxValue: IntervalPlanLimits.maxSetRestSeconds,
-                            precision: 0...2
-                        )
-                        Text("sec_label".localized)
-                            .font(.system(size: 14))
-                            .foregroundStyle(DS.Colors.textSecondary)
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 12))
-                            .foregroundStyle(DS.Colors.textTertiary)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(DS.Colors.field)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .stroke(DS.Colors.fieldBorder, lineWidth: 1)
-                    )
+            VStack(spacing: DS.Space.md) {
+                PlanSetsEditor(count: $group.setCount, rest: $group.setRestTime,
+                               maxSets: IntervalPlanLimits.maxSetCount, maxRest: IntervalPlanLimits.maxSetRestSeconds)
+                if let plannedTotal {
+                    Text(plannedTotal)
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("interval_total")
                 }
             }
         }
@@ -1614,9 +1536,10 @@ struct IntervalGroupEditorView: View {
                         StorageManager.shared.saveSettings(settings)
                     }
                 Divider().frame(height: 36)
-                liveCell(label: "run_time".localized, value: "\(useCustomRepeats ? customRepeats.count : group.repetitions) \("repetitions".localized)", color: DS.Colors.interval)
+                liveCell(label: "hit_reps".localized, value: "\(useCustomRepeats ? customRepeats.count : group.repetitions) \("repetitions".localized)", color: DS.Colors.interval)
                 Divider().frame(height: 36)
-                liveCell(label: "rest_time".localized, value: "\(effectiveRestSeconds)\("sec_label".localized)", color: .gray)
+                liveCell(label: useCustomRepeats ? "plan_avg_rest".localized : "hit_rest".localized,
+                         value: effectiveRestText, color: .gray)
             }
             .background(DS.Colors.field)
             .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -1650,6 +1573,8 @@ struct IntervalGroupEditorView: View {
     private var soundCard: some View {
         EditorCard(title: "sound_settings".localized, icon: "speaker.wave.2.fill", iconColor: .blue) {
             VStack(spacing: 0) {
+                TrainingSoundSetMenu(start: $group.startSound, middle: $group.restSound, finish: $group.endSound)
+                Divider()
                 soundSettingRow(label: "run_start_sound".localized, selection: $group.startSound, identifier: "interval_cue_start_row")
                 Divider().padding(.leading, 4)
                 soundSettingRow(label: "rest_start_sound".localized, selection: $group.restSound, identifier: "interval_cue_rest_row")
@@ -1750,12 +1675,7 @@ struct IntervalGroupEditorView: View {
     }
 
     private func livePace() -> String {
-        let runTime: Double
-        if useCustomRepeats, !customRepeats.isEmpty {
-            runTime = customRepeats.map { max(0, $0.runTime) }.reduce(0, +) / Double(customRepeats.count)
-        } else {
-            runTime = Double(max(1, runTotalSecs))
-        }
+        let runTime = effectiveRunTimeForSelectedIntensity ?? baseRunTimeAtHundredPercent
         let runDistance = Double(max(1, group.runDistance))
         guard runTime > 0, runDistance > 0 else { return "--" }
 
@@ -1765,8 +1685,7 @@ struct IntervalGroupEditorView: View {
         case 2:
             return String(format: "%.1f %@", runDistance / runTime * 3.6, "km_per_h".localized)
         default:
-            let paceSeconds = runTime / runDistance * 1000
-            return String(format: "%d:%02d%@", Int(paceSeconds) / 60, Int(paceSeconds) % 60, "/km".localized)
+            return TrainingIntensity.pacePerKilometre(seconds: runTime, metres: runDistance) + "/km".localized
         }
     }
 
@@ -1786,17 +1705,26 @@ struct IntervalGroupEditorView: View {
         .padding(.vertical, 8)
     }
 
-    private var effectiveRestSeconds: Int {
-        if useCustomRepeats, !customRepeats.isEmpty {
-            return Int((customRepeats.map { max(0, $0.restTime) }.reduce(0, +) / Double(customRepeats.count)).rounded())
+    private var effectiveRestText: String {
+        if useCustomRepeats {
+            guard customRepeats.count > 1 else { return "—" }
+            let rests = customRepeats.dropLast()
+            return HITPlanBuilder.clock(rests.reduce(0) { $0 + $1.restTime } / Double(rests.count))
         }
-        return restTotalSecs
+        return group.repetitions > 1 ? HITPlanBuilder.clock(Double(restTotalSecs)) : "—"
+    }
+
+    private var plannedTotal: String? {
+        guard let preview = resolvedGroup else { return nil }
+        let runs = preview.effectiveRepetitions * preview.effectiveSetCount
+        let work = preview.meanRunSeconds * Double(runs)
+        return "hit_total_format".localized(with: runs, HITPlanBuilder.clock(work), HITPlanBuilder.clock(preview.totalPlannedDuration()))
     }
 
     private func defaultCustomRepeats() -> [IntervalRepeatConfig] {
         let count = min(IntervalPlanLimits.maxCustomRepeats, max(1, group.repetitions))
-        let run = Double(max(1, group.runTime))
-        let rest = Double(max(0, group.restTime))
+        let run = pickerRunSeconds
+        let rest = Double(restTotalSecs)
         return (0..<count).map { _ in
             IntervalRepeatConfig(runTime: run, restTime: rest)
         }
@@ -1824,12 +1752,12 @@ struct IntervalGroupEditorView: View {
             }
         }
 
-        let sourceRun = min(Double(IntervalPlanLimits.maxRunTimeSeconds), max(1, Double(prepared.runTime)))
+        let sourceRun = min(Double(IntervalPlanLimits.maxRunTimeSeconds), max(1, prepared.uniformRunSeconds))
         let baselineRun = TrainingIntensity.baselineTime(
             trainingTimeAtSelectedIntensity: sourceRun,
             intensityPercent: storedIntensity
         ) ?? sourceRun
-        prepared.runTime = min(IntervalPlanLimits.maxRunTimeSeconds, max(1, Int(baselineRun.rounded())))
+        prepared.setUniformRun(seconds: baselineRun)
         return prepared
     }
 
@@ -1868,19 +1796,7 @@ struct IntervalGroupEditorView: View {
     }
 
     private func formatRepeatTime(_ seconds: Double) -> String {
-        var totalCs = Int((max(0, seconds) * 100).rounded())
-        let m = totalCs / 6000
-        totalCs %= 6000
-        let s = totalCs / 100
-        let cs = totalCs % 100
-        if m > 0 {
-            return cs > 0
-                ? "\(m)'\(String(format: "%02d", s)).\(String(format: "%02d", cs))\""
-                : "\(m)'\(String(format: "%02d", s))\""
-        }
-        return cs > 0
-            ? "\(s).\(String(format: "%02d", cs))\("sec_label".localized)"
-            : "\(s)\("sec_label".localized)"
+        TrainingIntensity.durationText(seconds)
     }
 
     private func normalizeIntensityInput(_ input: String) -> String {
@@ -1897,47 +1813,36 @@ struct IntervalGroupEditorView: View {
         restSec = rest % 60
     }
 
-    private func normalizeAndSave() {
-        guard let selectedIntensity = normalizedIntensityPercent else { return }
-        group.name = group.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? IntervalGroup.defaultName : group.name
-        group.intensityPercent = selectedIntensity
-        group.runDistance = min(IntervalPlanLimits.maxRunDistance, max(1, group.runDistance))
-        let baseRunFromPicker = min(Double(IntervalPlanLimits.maxRunTimeSeconds), max(1, Double(runTotalSecs)))
-        let adjustedRunFromPicker = TrainingIntensity.adjustedTime(
-            baseTimeAtHundredPercent: baseRunFromPicker,
-            intensityPercent: selectedIntensity
-        ) ?? baseRunFromPicker
-        group.runTime = min(IntervalPlanLimits.maxRunTimeSeconds, max(1, Int(adjustedRunFromPicker.rounded())))
-        group.restTime = min(IntervalPlanLimits.maxRestTimeSeconds, max(0, restTotalSecs))
-        group.repetitions = min(IntervalPlanLimits.maxRepetitions, max(1, group.repetitions))
-        group.countdownSeconds = min(IntervalPlanLimits.maxCountdown, max(1, group.countdownSeconds ?? 3))
-        group.setCount = min(IntervalPlanLimits.maxSetCount, max(1, group.setCount ?? 1))
-        group.setRestTime = min(IntervalPlanLimits.maxSetRestSeconds, max(0, group.setRestTime ?? 0))
-
+    /// The editor summary, saved plan and runtime all use the same exact durations.
+    private var resolvedGroup: IntervalGroup? {
+        guard let percent = normalizedIntensityPercent else { return nil }
+        var result = group
+        result.intensityPercent = percent
+        result.restTime = restTotalSecs
         if useCustomRepeats {
-            let normalized: [IntervalRepeatConfig] = Array(customRepeats.prefix(IntervalPlanLimits.maxCustomRepeats)).map { repeatConfig in
-                let baseRun = min(Double(IntervalPlanLimits.maxRunTimeSeconds), max(1, repeatConfig.runTime))
-                let adjustedRun = TrainingIntensity.adjustedTime(
-                    baseTimeAtHundredPercent: baseRun,
-                    intensityPercent: selectedIntensity
-                ) ?? baseRun
-                return IntervalRepeatConfig(
-                    id: repeatConfig.id,
-                    runTime: min(Double(IntervalPlanLimits.maxRunTimeSeconds), max(1, adjustedRun)),
-                    restTime: min(Double(IntervalPlanLimits.maxRestTimeSeconds), max(0, repeatConfig.restTime))
-                )
+            guard !customRepeats.isEmpty else { return nil }
+            result.customRepeats = customRepeats.prefix(IntervalPlanLimits.maxCustomRepeats).map { item in
+                var adjusted = item
+                adjusted.runTime = adjustedRunTimeForSelectedIntensity(item.runTime) ?? item.runTime
+                return adjusted
             }
-            group.customRepeats = normalized.isEmpty ? defaultCustomRepeats() : normalized
-            group.repetitions = group.customRepeats?.count ?? group.repetitions
-            if let repeats = group.customRepeats, !repeats.isEmpty {
-                let averageRun = repeats.map { max(1, $0.runTime) }.reduce(0, +) / Double(repeats.count)
-                group.runTime = min(IntervalPlanLimits.maxRunTimeSeconds, max(1, Int(averageRun.rounded())))
-            }
+            result.repetitions = result.effectiveRepetitions
+            result = normalizedGroupLimits(result)
+            result.setUniformRun(seconds: result.meanRunSeconds)
         } else {
-            group.customRepeats = nil
+            result.customRepeats = nil
+            result.setUniformRun(seconds: adjustedRunTimeForSelectedIntensity(pickerRunSeconds) ?? pickerRunSeconds)
+            result = normalizedGroupLimits(result)
         }
+        return result
+    }
 
-        onSave(normalizedGroupLimits(group))
+    private func normalizeAndSave() {
+        guard var result = resolvedGroup else { return }
+        if result.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            result.name = IntervalGroup.defaultName
+        }
+        onSave(result)
         dismiss()
     }
 

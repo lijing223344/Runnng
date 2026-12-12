@@ -792,8 +792,7 @@ struct PaceRunGroupTrainingCard: View {
         case 2: // km/h
             return String(format: "%.1f", segDist / segTime * 3.6)
         default: // min/km
-            let paceSeconds = segTime / segDist * 1000
-            return String(format: "%d:%02d", Int(paceSeconds) / 60, Int(paceSeconds) % 60)
+            return TrainingIntensity.pacePerKilometre(seconds: segTime, metres: segDist)
         }
     }
 

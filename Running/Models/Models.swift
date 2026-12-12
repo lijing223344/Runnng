@@ -85,14 +85,13 @@ struct PaceRunGroup: Codable, Identifiable {
         customSegments: [CustomSegment]? = nil,
         intensityPercent: Double = 100
     ) {
-        let uniformCount = PaceRunGroup.uniformSegmentCount(total: totalDistance, step: segmentDistance)
         self.id = id
         self.name = name
         self.colorHex = colorHex
         self.totalDistance = totalDistance
         self.segmentDistance = segmentDistance
         self.totalTime = totalTime
-        self.segmentTime = max(0.1, totalTime / Double(uniformCount))
+        self.segmentTime = Self.splitSeconds(distance: segmentDistance, total: totalDistance, seconds: totalTime)
         self.countdownSeconds = countdownSeconds
         self.setCount = setCount
         self.setRestTime = setRestTime
@@ -113,15 +112,9 @@ struct PaceRunGroup: Codable, Identifiable {
     var effectiveSetCount: Int { max(1, setCount ?? 1) }
     var effectiveSetRest: Double { max(0, setRestTime ?? 0) }
 
-    /// Get time for segment at index (works for both modes)
-    func timeForSegment(_ index: Int) -> Double {
-        if let cs = customSegments, index < cs.count { return cs[index].time }
-        return segmentTime
-    }
-
     /// Rest after segment at index. In uniform mode, default to 0.
     func restAfterSegment(_ index: Int) -> Double {
-        if let cs = customSegments, index < cs.count { return max(0, cs[index].restAfter) }
+        if let cs = customSegments, cs.indices.contains(index) { return max(0, cs[index].restAfter) }
         return 0
     }
 
@@ -216,7 +209,6 @@ struct PaceRunGroup: Codable, Identifiable {
         let decodedTotalDistance = try c.decodeIfPresent(Int.self, forKey: .totalDistance) ?? 800
         let decodedSegmentDistance = try c.decodeIfPresent(Int.self, forKey: .segmentDistance) ?? 50
         let decodedTotalTime = try c.decodeIfPresent(Double.self, forKey: .totalTime) ?? 240.0
-        let uniformCount = PaceRunGroup.uniformSegmentCount(total: decodedTotalDistance, step: decodedSegmentDistance)
 
         self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? PaceRunGroup.defaultName
@@ -224,7 +216,7 @@ struct PaceRunGroup: Codable, Identifiable {
         self.totalDistance = decodedTotalDistance
         self.segmentDistance = decodedSegmentDistance
         self.totalTime = decodedTotalTime
-        self.segmentTime = try c.decodeIfPresent(Double.self, forKey: .segmentTime) ?? max(0.1, decodedTotalTime / Double(uniformCount))
+        self.segmentTime = Self.splitSeconds(distance: decodedSegmentDistance, total: decodedTotalDistance, seconds: decodedTotalTime)
         self.countdownSeconds = try c.decodeIfPresent(Int.self, forKey: .countdownSeconds) ?? 3
         self.setCount = try c.decodeIfPresent(Int.self, forKey: .setCount)
         self.setRestTime = try c.decodeIfPresent(Double.self, forKey: .setRestTime)
@@ -302,6 +294,8 @@ struct IntervalGroup: Codable, Identifiable {
     var colorHex: String
     var runDistance: Int
     var runTime: Int
+    /// Whole seconds remain readable by older apps. Timers use the precise target.
+    var preciseRunTime: Double?
     var restTime: Int
     var repetitions: Int
     var countdownSeconds: Int?
@@ -377,7 +371,7 @@ struct IntervalGroup: Codable, Identifiable {
         if let custom = customRepeats, index >= 0, index < custom.count {
             return max(0, custom[index].runTime)
         }
-        return Double(max(0, runTime))
+        return uniformRunSeconds
     }
 
     func restTimeForRep(_ index: Int) -> Double {
@@ -406,6 +400,7 @@ struct IntervalGroup: Codable, Identifiable {
         case colorHex
         case runDistance
         case runTime
+        case preciseRunTime
         case restTime
         case repetitions
         case countdownSeconds
@@ -430,6 +425,7 @@ struct IntervalGroup: Codable, Identifiable {
         self.colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "#FF5733"
         self.runDistance = try c.decodeIfPresent(Int.self, forKey: .runDistance) ?? 100
         self.runTime = try c.decodeIfPresent(Int.self, forKey: .runTime) ?? 15
+        self.preciseRunTime = try c.decodeIfPresent(Double.self, forKey: .preciseRunTime)
         self.restTime = try c.decodeIfPresent(Int.self, forKey: .restTime) ?? 45
         self.repetitions = try c.decodeIfPresent(Int.self, forKey: .repetitions) ?? 10
         self.countdownSeconds = try c.decodeIfPresent(Int.self, forKey: .countdownSeconds)
@@ -470,11 +466,18 @@ extension IntervalGroup {
         var copy = self
         copy.id = UUID()
         copy.name = "\(name) \(percent)%"
-        copy.runTime = max(1, Int((Double(runTime) * factor).rounded()))
+        copy.setUniformRun(seconds: uniformRunSeconds * factor)
         copy.restTime = max(0, Int((Double(restTime) * factor).rounded()))
         copy.setRestTime = setRestTime.map { $0 * factor }
         copy.customRepeats = customRepeats?.map {
             IntervalRepeatConfig(runTime: max(0, $0.runTime * factor), restTime: max(0, $0.restTime * factor))
+        }
+        // Copying at another speed can also make recovery fractional.
+        let exactRest = Double(restTime) * factor
+        if !isCustomRepeatsMode, exactRest != exactRest.rounded() {
+            copy.customRepeats = (0..<min(IntervalPlanLimits.maxRepetitions, effectiveRepetitions)).map { _ in
+                IntervalRepeatConfig(runTime: copy.uniformRunSeconds, restTime: exactRest)
+            }
         }
         copy.athletes = nil
         return copy

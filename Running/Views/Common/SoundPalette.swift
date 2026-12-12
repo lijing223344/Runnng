@@ -159,3 +159,52 @@ struct SoundCuePickerScreen: View {
         }
     }
 }
+
+/// The middle event marks a split on a paced run and recovery during intervals.
+/// Selecting a pack edits only this plan. Individual rows remain independent.
+struct TrainingSoundSetMenu: View {
+    @Binding var start: SoundType
+    @Binding var middle: SoundType
+    @Binding var finish: SoundType
+    var isPace = false
+
+    private var middleIndex: Int { isPace ? 1 : 2 }
+
+    private var selected: String? {
+        SoundType.sets.first { set in
+            set.sounds[0] == start && set.sounds[middleIndex] == middle && set.sounds[3] == finish
+        }?.title
+    }
+
+    var body: some View {
+        Menu {
+            ForEach(SoundType.sets, id: \.title) { set in
+                Button {
+                    start = set.sounds[0]
+                    middle = set.sounds[middleIndex]
+                    finish = set.sounds[3]
+                } label: {
+                    if selected == set.title {
+                        Label(set.title.localized, systemImage: "checkmark")
+                    } else {
+                        Text(set.title.localized)
+                    }
+                }
+                .accessibilityIdentifier("pack_" + set.sounds[0].rawValue)
+            }
+        } label: {
+            HStack(spacing: DS.Space.sm) {
+                Text("sound_pack".localized)
+                    .foregroundStyle(DS.Colors.textPrimary)
+                Spacer(minLength: DS.Space.xs)
+                Text((selected ?? "sound_mix").localized)
+                Image(systemName: "chevron.up.chevron.down").font(.caption)
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(DS.Colors.textSecondary)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("training_sound_set")
+    }
+}

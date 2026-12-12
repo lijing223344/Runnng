@@ -931,6 +931,43 @@ final class RunningUITests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(identifier: "Duplicate group").count, 2)
     }
 
+    func testHITPlanControlsAndRestTotals() {
+        let app = launchApp(language: "zh-Hans", locale: "zh_CN", additionalArguments: [
+            "-ui_testing_seed_roster", "-ui_testing_seed_field_tests", "-ui_testing_open_hit_generator"
+        ])
+        let total = app.staticTexts["hit_total"]
+        XCTAssertTrue(total.waitForExistence(timeout: 8))
+        XCTAssertTrue(total.label.contains("共 16 次") && total.label.contains("4:00") && total.label.contains("10:30"), total.label)
+        let minus = app.buttons["hit_sets_minus"]
+        let rest = app.buttons["hit_set_rest_plus"]
+        XCTAssertGreaterThanOrEqual(minus.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(minus.frame.height, 44)
+        XCTAssertEqual(minus.frame.midY, app.buttons["hit_reps_minus"].frame.midY, accuracy: 1)
+        XCTAssertEqual(rest.frame.midX, app.buttons["hit_sets_plus"].frame.midX, accuracy: 1)
+        captureReferenceScreenshot(name: "hit-zh")
+        minus.tap()
+        XCTAssertTrue(waitUntil(timeout: 3) { total.label.contains("共 8 次") && total.label.contains("3:45") })
+        XCTAssertFalse(rest.isEnabled)
+        XCTAssertEqual(app.staticTexts["hit_set_rest_value"].label, "—")
+        for _ in 0..<7 { app.buttons["hit_reps_minus"].tap() }
+        XCTAssertTrue(waitUntil(timeout: 3) { total.label.contains("共 1 次") && total.label.hasSuffix("0:15") })
+        XCTAssertFalse(app.buttons["hit_rest_plus"].isEnabled)
+        app.buttons["hit_sets_plus"].tap()
+        XCTAssertTrue(waitUntil(timeout: 3) { total.label.hasSuffix("3:30") })
+        rest.tap()
+        XCTAssertTrue(waitUntil(timeout: 3) { total.label.hasSuffix("3:45") })
+
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            defer { XCUIDevice.shared.orientation = .portrait }
+            XCUIDevice.shared.orientation = .landscapeLeft
+            XCTAssertTrue(waitUntil(timeout: 8) { app.frame.width > app.frame.height && rest.isHittable })
+            XCTAssertEqual(minus.frame.midY, app.buttons["hit_reps_minus"].frame.midY, accuracy: 1)
+            XCTAssertEqual(rest.frame.midX, app.buttons["hit_sets_plus"].frame.midX, accuracy: 1)
+            XCTAssertTrue(total.label.hasSuffix("3:45"))
+            captureReferenceScreenshot(name: "hit-landscape-zh")
+        }
+    }
+
     func testHITGeneratorLanesRunInTheIntervalSession() throws {
         let app = launchApp(additionalArguments: [
             "-ui_testing_seed_roster", "-ui_testing_seed_field_tests", "-ui_testing_open_hit_generator"
@@ -1302,6 +1339,67 @@ final class RunningUITests: XCTestCase {
         XCTAssertTrue(waitUntil(timeout: 5) {
             app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'no time allowed a turn'")).firstMatch.exists
         })
+    }
+
+    func testPaceTimeWheelsRequireConfirmation() {
+        let app = launchApp()
+        openPaceTrainingPlans(app)
+        app.buttons["pace_add_plan_toolbar_button"].tap()
+        let target = app.buttons["pace_total_time"]
+        XCTAssertTrue(target.waitForExistence(timeout: 6))
+        for approve in [false, true] {
+            for _ in 0..<4 {
+                if target.isHittable && target.frame.maxY < app.frame.maxY - 105 { break }
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.71))
+                    .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.40)))
+            }
+            target.tap()
+            let wheel = app.pickerWheels.firstMatch
+            XCTAssertTrue(wheel.waitForExistence(timeout: 5))
+            wheel.adjust(toPickerWheelValue: "5")
+            app.buttons[approve ? "pace_time_confirm" : "pace_time_cancel"].tap()
+            XCTAssertTrue(waitUntil(timeout: 5) { target.value as? String == (approve ? "5:00.00" : "4:00.00") })
+        }
+    }
+
+    func testTrainingSoundSetAssignsTheCorrectMiddleCue() {
+        for pace in [true, false] {
+            let app = launchApp()
+            if pace { openPaceTrainingPlans(app) } else { openIntervalTrainingPlans(app) }
+            let key = pace ? "pace" : "interval"
+            app.buttons[key + "_add_plan_toolbar_button"].tap()
+            let menu = app.buttons["training_sound_set"]
+            XCTAssertTrue(menu.waitForExistence(timeout: 6))
+            captureReferenceScreenshot(name: key + "-editor")
+            if pace { XCTAssertEqual(app.buttons["pace_total_time"].value as? String, "4:00.00") }
+            // Set controls are lazy grid cells below the fold on a phone.
+            let count = app.buttons["plan_set_count"]
+            for _ in 0..<6 {
+                if count.exists && count.isHittable && count.frame.maxY < app.frame.maxY - 105 { break }
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.72))
+                    .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.44)))
+            }
+            XCTAssertTrue(count.exists && count.isHittable)
+            XCTAssertGreaterThanOrEqual(count.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(count.frame.width, 44)
+            captureReferenceScreenshot(name: key + "-sets")
+            for _ in 0..<6 {
+                if menu.isHittable && menu.frame.maxY < app.frame.maxY - 105 { break }
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.72))
+                    .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.37)))
+            }
+            menu.tap()
+            let timer = app.buttons["pack_gateStart"]
+            XCTAssertTrue(timer.waitForExistence(timeout: 4))
+            timer.tap()
+            let middle = pace ? "pace_cue_segment_row" : "interval_cue_rest_row"
+            XCTAssertTrue(waitUntil(timeout: 4) { app.buttons[middle].label.contains(pace ? "Gate tick" : "Low pair") })
+            XCTAssertTrue(app.buttons[key + "_cue_start_row"].label.contains("High start"))
+            XCTAssertTrue(app.buttons[key + "_cue_end_row"].label.contains("Timer finish"))
+            if pace { XCTAssertEqual(app.buttons["pace_total_time"].value as? String, "4:00.00") }
+            captureReferenceScreenshot(name: key + "-sounds")
+            app.terminate()
+        }
     }
 
     func testPreviewNewSoundDoesNotReplaceTheChosenCue() {

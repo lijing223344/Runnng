@@ -26,9 +26,14 @@ struct HITGeneratorView: View {
     @State private var intensity: Double = 95
     @State private var reps = 8
     @State private var sets = 2
-    @State private var setRestMinutes = 3
+    @State private var setRestSeconds = 180
     @State private var restSeconds: Double = 15
     @State private var shuttles = 1
+    @State private var startSound = SoundType.coachStart
+    @State private var restSound = SoundType.coachRest
+    @State private var endSound = SoundType.coachFinish
+    @State private var courseExpanded = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var startLoss: Double = 0
     @State private var turnLoss: Double = 1
     /// How far an athlete may sit from the lane's distance, in percent.
@@ -56,6 +61,7 @@ struct HITGeneratorView: View {
                 }
                 templateCard
                 doseCard
+                courseCard
             } roster: {
                 lanesCard
                 athletesCard
@@ -172,6 +178,7 @@ struct HITGeneratorView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .dsCard()
     }
 
@@ -180,14 +187,18 @@ struct HITGeneratorView: View {
     private var templateCard: some View {
         VStack(alignment: .leading, spacing: DS.Space.md) {
             HStack(spacing: DS.Space.md) {
-                DSSectionLabel(text: "hit_template".localized)
+                Text("hit_template".localized).font(.headline)
+                Spacer(minLength: 0)
                 categoryMenu
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: DS.Space.sm)], spacing: DS.Space.sm) {
+            let count = HITLibrary.templates(in: category).count
+            let short = HITLibrary.templates(in: category).allSatisfy { $0.workSeconds < 60 && $0.defaultRestSeconds < 60 }
+            let across = typeSize.isAccessibilitySize ? 1 : (short && count == 4 && typeSize <= .large ? 4 : 2)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: across), spacing: 6) {
                 ForEach(HITLibrary.templates(in: category)) { option in
                     DSPresetTile(
                         title: HITPlanBuilder.workRestLabel(workSeconds: option.workSeconds, restSeconds: option.defaultRestSeconds),
-                        isSelected: option.id == templateID
+                        isSelected: option.id == templateID, height: 44
                     ) {
                         templateID = option.id
                         adopt(option)
@@ -196,11 +207,12 @@ struct HITGeneratorView: View {
                 }
             }
             Text(templateSummary)
-                .font(DS.Typo.cardSubtitle)
+                .font(.footnote)
                 .foregroundStyle(DS.Colors.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("hit_template_summary")
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .dsCard()
     }
 
@@ -218,7 +230,7 @@ struct HITGeneratorView: View {
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(DS.Colors.textPrimary)
             .padding(.horizontal, DS.Space.md)
-            .frame(height: 32)
+            .frame(minHeight: 44)
             .background(
                 RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                     .fill(DS.Colors.field)
@@ -229,15 +241,10 @@ struct HITGeneratorView: View {
     }
 
     private var templateSummary: String {
-        var parts: [String] = []
-        for option in template.methods {
-            if let dose = template.dose(for: option) {
-                parts.append(HITPlanBuilder.number(dose.from) + "–" + HITPlanBuilder.number(dose.to) + " " + markerName(option))
-            }
-        }
         let volume = String(format: "hit_template_summary".localized, HITPlanBuilder.describe(template.volume),
                             HITPlanBuilder.describe(template.sets, unit: "sets"), HITPlanBuilder.describe(template.restBetweenSets))
-        return parts.joined(separator: " · ") + "\n" + volume
+        guard let guide = template.restGuide else { return volume }
+        return volume + " · " + "hit_rest".localized + " " + HITPlanBuilder.describe(guide)
     }
 
     // MARK: Dose
@@ -245,14 +252,12 @@ struct HITGeneratorView: View {
     private var doseCard: some View {
         VStack(alignment: .leading, spacing: DS.Space.md) {
             HStack(alignment: .firstTextBaseline) {
-                Text("hit_dose".localized)
-                    .font(DS.Typo.cardTitle)
-                    .foregroundStyle(DS.Colors.textPrimary)
+                Text("hit_dose".localized).font(.headline)
                 Spacer(minLength: DS.Space.sm)
-                Text(String(format: "hit_work_rest".localized, HITPlanBuilder.clock(template.workSeconds), HITPlanBuilder.clock(restSeconds)))
-                    .font(DS.Typo.timerSmall)
-                    .monospacedDigit()
+                Text("hit_run_target".localized(with: HITPlanBuilder.clock(template.workSeconds)))
+                    .font(.headline.monospacedDigit())
                     .foregroundStyle(DS.Colors.hitInk)
+                    .accessibilityIdentifier("hit_run_target")
             }
             if template.methods.count > 1 {
                 DSSegmentedPicker(selection: methodBinding, options: template.methods, accent: DS.Colors.hit) {
@@ -261,44 +266,74 @@ struct HITGeneratorView: View {
                 .accessibilityIdentifier("hit_method_picker")
             }
             intensitySlider
-            LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)],
-                      alignment: .leading, spacing: DS.Space.xs) {
-                HITStepper(title: "hit_reps".localized, value: "×\(reps)", canStepDown: reps > 1, canStepUp: reps < 200,
+            PlanControlGrid {
+                HITStepper(key: "hit_reps", value: String(reps), canStepDown: reps > 1, canStepUp: reps < 200,
                            stepDown: { reps -= 1 }, stepUp: { reps += 1 })
-                HITStepper(title: "hit_sets".localized, value: "×\(sets)", canStepDown: sets > 1, canStepUp: sets < 30,
+                HITStepper(key: "hit_sets", value: String(sets), canStepDown: sets > 1, canStepUp: sets < 30,
                            stepDown: { sets -= 1 }, stepUp: { sets += 1 })
-                HITStepper(title: "hit_set_rest".localized, value: "\(setRestMinutes) " + "hit_unit_min".localized,
-                           canStepDown: setRestMinutes > 0, canStepUp: setRestMinutes < 30,
-                           stepDown: { setRestMinutes -= 1 }, stepUp: { setRestMinutes += 1 })
-                HITStepper(title: "hit_rest".localized, value: HITPlanBuilder.clock(restSeconds),
-                           canStepDown: restSeconds > restStep, canStepUp: restSeconds < 3_600,
-                           stepDown: { restSeconds = max(0.5, restSeconds - restStep) }, stepUp: { restSeconds += restStep })
-                HITStepper(title: "hit_shuttles".localized, value: shuttles < 2 ? "hit_shuttles_straight".localized : "×\(shuttles)",
-                           canStepDown: shuttles > 1, canStepUp: shuttles < 10,
-                           stepDown: { shuttles -= 1 }, stepUp: { shuttles += 1 })
-                HITStepper(title: "hit_start_loss".localized, value: HITPlanBuilder.number(startLoss) + " s",
-                           canStepDown: startLoss > 0, canStepUp: startLoss < 5,
-                           stepDown: { startLoss = max(0, startLoss - 0.5) }, stepUp: { startLoss += 0.5 })
-                HITStepper(title: "hit_turn_loss".localized, value: HITPlanBuilder.number(turnLoss) + " s",
-                           canStepDown: turnLoss > 0, canStepUp: turnLoss < 3,
-                           stepDown: { turnLoss = max(0, turnLoss - 0.5) }, stepUp: { turnLoss += 0.5 })
+                HITStepper(key: "hit_rest", value: reps > 1 ? HITPlanBuilder.clock(restSeconds) : "—",
+                           canStepDown: reps > 1 && restSeconds > 0.5, canStepUp: reps > 1 && restSeconds < 3600,
+                           stepDown: { restSeconds = max(0.5, restSeconds - (restSeconds <= 60 ? 0.5 : 5)) },
+                           stepUp: { restSeconds = min(3600, restSeconds + (restSeconds < 60 ? 0.5 : 5)) })
+                HITStepper(key: "hit_set_rest", value: sets > 1 ? HITPlanBuilder.clock(Double(setRestSeconds)) : "—",
+                           canStepDown: sets > 1 && setRestSeconds > 0, canStepUp: sets > 1 && setRestSeconds < 1800,
+                           stepDown: { setRestSeconds = max(0, setRestSeconds - 15) },
+                           stepUp: { setRestSeconds = min(1800, setRestSeconds + 15) })
             }
-            if template.restKind == .active, let rest = template.restIFT ?? template.restMAS {
+            if reps > 1, template.restKind == .active, let rest = activeRest {
                 Text("hit_active_rest".localized(with: HITPlanBuilder.number(rest.from), HITPlanBuilder.number(rest.to),
-                                                 markerName(template.restIFT != nil ? .ift : .mas)))
+                                                 markerName(activeRestMethod)))
                     .font(DS.Typo.meta)
                     .foregroundStyle(DS.Colors.textTertiary)
             }
             Text(totalText)
-                .font(DS.Typo.meta)
-                .foregroundStyle(DS.Colors.textTertiary)
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .foregroundStyle(DS.Colors.textPrimary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("hit_total")
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .dsCard()
     }
 
-    /// Half a second under a minute of rest, five above it.
-    private var restStep: Double { restSeconds < 60 ? 0.5 : 5 }
+    private var activeRestMethod: HITMethod {
+        method == .ift && template.restIFT != nil || template.restMAS == nil ? .ift : .mas
+    }
+
+    private var activeRest: HITDose? { activeRestMethod == .ift ? template.restIFT : template.restMAS }
+
+    private var courseCard: some View {
+        VStack(spacing: DS.Space.sm) {
+            DisclosureGroup(isExpanded: $courseExpanded) {
+                VStack(spacing: DS.Space.sm) {
+                    HITStepper(key: "hit_shuttles", value: String(shuttles), canStepDown: shuttles > 1, canStepUp: shuttles < 10,
+                               stepDown: { shuttles -= 1 }, stepUp: { shuttles += 1 })
+                    PlanControlGrid {
+                        HITStepper(key: "hit_start_loss", value: HITPlanBuilder.number(startLoss) + " s",
+                                   canStepDown: startLoss > 0, canStepUp: startLoss < 5,
+                                   stepDown: { startLoss -= 0.5 }, stepUp: { startLoss += 0.5 })
+                        HITStepper(key: "hit_turn_loss", value: shuttles > 1 ? HITPlanBuilder.number(turnLoss) + " s" : "—",
+                                   canStepDown: shuttles > 1 && turnLoss > 0, canStepUp: shuttles > 1 && turnLoss < 3,
+                                   stepDown: { turnLoss -= 0.5 }, stepUp: { turnLoss += 0.5 })
+                    }
+                }
+            } label: {
+                HStack {
+                    Text("hit_course".localized).font(.subheadline.weight(.medium))
+                    Spacer()
+                    Text(shuttles == 1 ? "hit_shuttles_straight".localized : "hit_course_legs".localized(with: shuttles, shuttles - 1))
+                        .foregroundStyle(DS.Colors.textSecondary).font(.subheadline)
+                }
+                .frame(minHeight: 44)
+            }
+            .tint(DS.Colors.hitInk)
+            Divider()
+            TrainingSoundSetMenu(start: $startSound, middle: $restSound, finish: $endSound)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .dsCard()
+    }
 
     private var methodBinding: Binding<HITMethod> {
         Binding(get: { method }, set: { chosen in
@@ -312,8 +347,8 @@ struct HITGeneratorView: View {
         VStack(alignment: .leading, spacing: DS.Space.xs) {
             HStack(alignment: .firstTextBaseline, spacing: DS.Space.xs) {
                 Text("hit_intensity".localized)
-                    .font(.system(size: 13))
-                    .foregroundStyle(DS.Colors.textSecondary)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(DS.Colors.textPrimary)
                 Spacer(minLength: DS.Space.sm)
                 Text(HITPlanBuilder.number(intensity))
                     .font(.system(size: 27, weight: .medium, design: .rounded))
@@ -332,16 +367,16 @@ struct HITGeneratorView: View {
                 .tint(DS.Colors.hitInk)
                 .accessibilityIdentifier("hit_intensity_slider")
                 Text("hit_intensity_range".localized(with: HITPlanBuilder.number(dose.from), HITPlanBuilder.number(dose.to)))
-                    .font(DS.Typo.meta)
-                    .foregroundStyle(DS.Colors.textTertiary)
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(DS.Colors.textSecondary)
             }
         }
     }
 
     private var totalText: String {
-        let perSet = Double(reps) * (template.workSeconds + restSeconds) - restSeconds
-        let total = perSet * Double(sets) + Double(max(0, sets - 1) * setRestMinutes) * 60
-        return String(format: "hit_total_format".localized, reps, sets, HITPlanBuilder.clock(total))
+        let work = template.workSeconds * Double(reps * sets)
+        let rest = restSeconds * Double((reps - 1) * sets) + Double((sets - 1) * setRestSeconds)
+        return "hit_total_format".localized(with: reps * sets, HITPlanBuilder.clock(work), HITPlanBuilder.clock(work + rest))
     }
 
     // MARK: Lanes
@@ -388,6 +423,7 @@ struct HITGeneratorView: View {
                 .font(DS.Typo.meta)
                 .foregroundStyle(DS.Colors.textHint)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .dsCard()
     }
 
@@ -445,7 +481,7 @@ struct HITGeneratorView: View {
     }
 
     private func laneRow(_ lane: HITGroup) -> some View {
-        let index = HITGroup.letters.firstIndex(of: lane.letter) ?? 0
+        let index = HITGroup.letters.firstIndex(of: String(lane.letter.prefix(1))) ?? 0
         let color = Color(hex: GroupColor.allCases[index % GroupColor.allCases.count].rawValue) ?? .white
         let within = lane.maxDeviation <= allowedDiff / 100 + 1e-9
         return VStack(alignment: .leading, spacing: DS.Space.xs) {
@@ -462,14 +498,14 @@ struct HITGeneratorView: View {
                     .foregroundStyle(DS.Colors.textPrimary)
             }
             Text(membersLine(lane))
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(DS.Colors.textTertiary)
-                .lineLimit(4)
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(DS.Colors.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer(minLength: 0)
                 Text("hit_max_deviation".localized(with: HITPlanBuilder.number((lane.maxDeviation * 1000).rounded() / 10)) + "%")
                     .font(DS.Typo.meta)
-                    .foregroundStyle(within ? DS.Colors.textTertiary : DS.Colors.warning)
+                    .foregroundStyle(within ? DS.Colors.textSecondary : DS.Colors.warning)
             }
         }
         .padding(.vertical, DS.Space.sm + 2)
@@ -521,8 +557,13 @@ struct HITGeneratorView: View {
 
     private func generate() {
         let names = Dictionary(pool.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
-        let training = HITPlanBuilder.training(lanes: lanes, template: template, names: names, reps: reps, sets: sets,
-                                               setRestSeconds: Double(setRestMinutes) * 60, restSeconds: restSeconds, shuttles: shuttles)
+        var training = HITPlanBuilder.training(lanes: lanes, template: template, names: names, reps: reps, sets: sets,
+                                               setRestSeconds: Double(setRestSeconds), restSeconds: restSeconds, shuttles: shuttles)
+        for index in training.groups.indices {
+            training.groups[index].startSound = startSound
+            training.groups[index].restSound = restSound
+            training.groups[index].endSound = endSound
+        }
         // Kept with the interval plans, so it can be run again from there.
         if let data = try? JSONEncoder().encode(training) {
             StorageManager.shared.upsertPlan(name: training.name, trainingType: .intervalTraining, configData: data)
@@ -585,7 +626,7 @@ struct HITGeneratorView: View {
         if let dose = template.dose(for: method) { intensity = dose.from }
         reps = template.defaultReps
         sets = template.defaultSets
-        setRestMinutes = Int(template.defaultSetRest / 60)
+        setRestSeconds = Int(template.defaultSetRest)
         restSeconds = template.defaultRestSeconds
     }
 }
@@ -608,54 +649,44 @@ private struct HITTestRun: Identifiable {
     }
 }
 
-// MARK: - Stepper
-
-/// A value with a step either side: one line, so seven of them fit in a card.
 private struct HITStepper: View {
-    var title: String
-    var value: String
-    var canStepDown: Bool
-    var canStepUp: Bool
-    var stepDown: () -> Void
-    var stepUp: () -> Void
+    let key: String
+    let value: String
+    let canStepDown, canStepUp: Bool
+    let stepDown, stepUp: () -> Void
 
     var body: some View {
-        HStack(spacing: DS.Space.xs) {
-            Text(title)
-                .font(.system(size: 12))
-                .foregroundStyle(DS.Colors.textTertiary)
-                .lineLimit(2)
-                .minimumScaleFactor(0.7)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Spacer(minLength: DS.Space.xs)
-            button(symbol: "minus", enabled: canStepDown, action: stepDown)
-            Text(value)
-                .font(.system(size: 14, weight: .medium, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(DS.Colors.textPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(minWidth: 38)
-            button(symbol: "plus", enabled: canStepUp, action: stepUp)
+        PlanControl(title: key.localized) {
+            HStack(spacing: 0) {
+                button(symbol: "minus", enabled: canStepDown, action: stepDown)
+                Text(value)
+                    .font(.title3.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(canStepUp || canStepDown ? DS.Colors.textPrimary : DS.Colors.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.76)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier(key + "_value")
+                button(symbol: "plus", enabled: canStepUp, action: stepUp)
+            }
+            .frame(maxWidth: 214)
         }
-        .frame(minHeight: 36)
+        .accessibilityElement(children: .contain)
     }
 
     private func button(symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(enabled ? DS.Colors.textPrimary : DS.Colors.textHint)
-                .frame(width: 28, height: 28)
-                .background(
-                    RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                        .fill(DS.Colors.field)
-                )
+                .font(.body.weight(.semibold))
+                .foregroundStyle(enabled ? DS.Colors.hitInk : DS.Colors.textHint)
+                .frame(width: 32, height: 32)
+                .background(DS.Colors.card, in: Circle())
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
+        .accessibilityLabel((symbol == "plus" ? "hit_increase" : "hit_decrease").localized + " " + key.localized)
+        .accessibilityValue(value)
+        .accessibilityIdentifier(key + "_" + symbol)
     }
 }

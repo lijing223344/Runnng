@@ -12,7 +12,7 @@ enum TrainingIntensity {
 
     static func parsePercent(_ input: String) -> Double? {
         let sanitized = sanitizeInput(input)
-        guard let value = Double(sanitized), value > 0 else { return nil }
+        guard let value = Double(sanitized), value.isFinite, value > 0 else { return nil }
         return value
     }
 
@@ -34,6 +34,27 @@ enum TrainingIntensity {
     ) -> Double? {
         guard trainingTimeAtSelectedIntensity > 0, intensityPercent > 0 else { return nil }
         return trainingTimeAtSelectedIntensity * (intensityPercent / fullPercent)
+    }
+
+    /// Round once before splitting the minutes and seconds, including a carry at :59.5.
+    static func pacePerKilometre(seconds: Double, metres: Double) -> String {
+        guard seconds > 0, seconds.isFinite, metres > 0, metres.isFinite,
+              let total = Int(exactly: (seconds * 1_000 / metres).rounded()) else { return "--" }
+        return String(total / 60) + String(format: ":%02d", total % 60)
+    }
+
+    static func durationText(_ t: Double) -> String {
+        guard var totalCs = Int(exactly: (max(0, t) * 100).rounded()) else { return "--" }
+        let m = totalCs / 6000
+        totalCs %= 6000
+        let s = totalCs / 100
+        let cs = totalCs % 100
+        if m > 0 {
+            return cs > 0 ? "\(m)'\(String(format: "%02d", s)).\(String(format: "%02d", cs))\"" : "\(m)'\(String(format: "%02d", s))\""
+        }
+        return cs > 0
+            ? "\(s).\(String(format: "%02d", cs))\("sec_label".localized)"
+            : "\(s)\("sec_label".localized)"
     }
 
     static func displayText(_ value: Double) -> String {

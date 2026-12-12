@@ -50,10 +50,14 @@ nonisolated struct HITTemplate: Identifiable, Hashable, Codable, Sendable {
 
     var methods: [HITMethod] { HITMethod.allCases.filter { dose(for: $0) != nil } }
 
-    /// The rest to start from: the workbook's time, or the bound it names.
+    /// With strict limits, use the first step inside the recommended range.
     var defaultRestSeconds: Double {
         if let restSeconds { return restSeconds }
-        return Self.secondsFromGuide(restGuide) ?? 60
+        guard let restGuide, let limit = Self.secondsFromGuide(restGuide) else { return 60 }
+        let step = limit > 60 ? 5.0 : 0.5
+        if restGuide.hasPrefix(">") { return limit + step }
+        if restGuide.hasPrefix("<") { return max(0.5, limit - step) }
+        return limit
     }
 
     /// ">2min" is 120, "<20sec" is 20.
@@ -207,8 +211,8 @@ nonisolated enum HITLibrary {
         t("RST", "4sec", 4, asr: D(from: 90, to: 95), guide: "<20sec", kind: .either, "6-10 reps", "2-4sets", "5-10min"),
         t("RST", "6sec", 6, asr: D(from: 87, to: 92), guide: "<20sec", kind: .either, "6-10 reps", "2-5set", "5-10min"),
         t("RST", "8sec", 8, asr: D(from: 85, to: 90), guide: "<20sec", kind: .either, "6-10 reps", "2-4sets", "5-10min"),
-        // Intermittent recovery: the Yo-Yo shape, at a percentage of MAS only.
-        t("IR", "10sec", 10, mas: D(from: 100, to: 110), rest: 20, "10-15min", "2-5 sets", "3-5min"),
+        // Intermittent recovery. The 10 s row also gives an ASR range.
+        t("IR", "10sec", 10, mas: D(from: 100, to: 110), asr: D(from: 0, to: 10), rest: 20, "10-15min", "2-5 sets", "3-5min"),
         t("IR", "15sec", 15, mas: D(from: 95, to: 105), rest: 30, "10-15min", "2-5 sets", "3-5min"),
         t("IR", "20sec", 20, mas: D(from: 90, to: 100), rest: 40, "10-15min", "2-5 sets", "3-5min"),
         t("IR", "30sec", 30, mas: D(from: 85, to: 95), rest: 60, "10-15min", "2-5 sets", "3-5min")
@@ -289,7 +293,9 @@ nonisolated struct HITGroup: Hashable, Sendable, Identifiable {
 
     init(index: Int, target: Int, members: [HITAthletePlan]) {
         let worst = members.map { abs($0.deviation(from: target)) }.max() ?? 0
-        self.init(letter: Self.letters[index % Self.letters.count], target: target, members: members, maxDeviation: worst)
+        let letter = Self.letters[index % Self.letters.count]
+        let cycle = index / Self.letters.count
+        self.init(letter: cycle == 0 ? letter : letter + String(cycle + 1), target: target, members: members, maxDeviation: worst)
     }
 
     static let letters: [String] = (0..<26).map { String(UnicodeScalar(65 + $0)) }
@@ -348,15 +354,27 @@ nonisolated enum HITEngine {
         let count = groupCount(maxDistance: Double(top), minDistance: Double(bottom), allowedDiff: allowedDiff)
         let width = Double(top - bottom) / Double(count)
         var groups: [HITGroup] = []
+        func appendLane(_ members: [HITAthletePlan]) {
+            let mean = members.reduce(0) { $0 + Double($1.distance) } / Double(members.count)
+            let lane = HITGroup(index: groups.count, target: Int(mean.rounded()), members: members)
+            // Equal-width bands can exceed the requested tolerance, especially
+            // at shorter distances or when most runners sit near one end.
+            if allowedDiff > 0, lane.maxDeviation > allowedDiff + 1e-9,
+               let first = members.map(\.distance).max(), let last = members.map(\.distance).min(), first > last {
+                let middle = last + (first - last) / 2
+                appendLane(members.filter { $0.distance > middle })
+                appendLane(members.filter { $0.distance <= middle })
+            } else {
+                groups.append(lane)
+            }
+        }
         for band in 0..<count {
             let upper = Double(top) + 0.00001 - Double(band) * width
             // The last band reaches below the shortest, so that one has a lane too.
             let lower = band == count - 1 ? Double(bottom) - 0.1 : upper - width
             let members = plans.filter { Double($0.distance) <= upper && Double($0.distance) > lower }
             guard !members.isEmpty else { continue }
-            // The lane runs the mean of its athletes, to the metre a cone can be placed at.
-            let mean = members.reduce(0) { $0 + Double($1.distance) } / Double(members.count)
-            groups.append(HITGroup(index: groups.count, target: Int(mean.rounded()), members: members))
+            appendLane(members)
         }
         return groups
     }
@@ -369,36 +387,41 @@ nonisolated enum HITEngine {
 nonisolated enum HITCalculator {
     /// Method #5: MAS from a 1200–2200 m time trial (Bellenger et al., 2015).
     static func mas(timeTrialMetres distance: Double, seconds: Double) -> Double? {
-        guard distance > 0, seconds > 0 else { return nil }
-        return distance / seconds * (0.766 + 0.117 * distance / 1000)
+        guard (1200...2200).contains(distance), seconds.isFinite, seconds > 0 else { return nil }
+        let speed = distance / seconds * (0.766 + 0.117 * distance / 1000)
+        return speed.isFinite && speed > 0 ? speed : nil
     }
 
     /// Method #4: MSS from one 10–40 m sprint (Clark et al., 2017). `tau` is the
     /// acceleration constant, 0.77 s by default and 0.65–0.85 as a prediction range.
     static func mss(sprintMetres distance: Double, seconds: Double, reactionLoss: Double = 0, tau: Double = 0.77) -> Double? {
         let time = seconds - reactionLoss
-        guard distance > 0, time > 0, tau > 0 else { return nil }
-        let rise = exp(time / tau)
-        return distance * rise / (rise * (time - tau) + tau)
+        guard (10...40).contains(distance), time > 0, time.isFinite, reactionLoss >= 0,
+              tau > 0, tau.isFinite else { return nil }
+        // Divide by exp(t/τ) first so a large input cannot produce ∞ / ∞.
+        let speed = distance / (time + tau * expm1(-time / tau))
+        return speed.isFinite && speed > 0 ? speed : nil
     }
 
     /// Method #3: MSS from a known MAS and one long sprint, its start loss taken off.
     static func mss(mas: Double, sprintMetres distance: Double, seconds: Double, startLoss: Double = 0) -> Double? {
         let time = seconds - startLoss
-        guard mas > 0, distance > 0, time > 0 else { return nil }
-        let rise = exp(0.013 * time)
-        return mas * (1 - rise) + distance / time * rise
+        guard mas > 0, distance > 0, time > 0, startLoss >= 0 else { return nil }
+        let speed = mas + (distance / time - mas) * exp(0.013 * time)
+        return speed.isFinite && speed > mas ? speed : nil
     }
 
     /// Method #2: MAS and MSS from two long sprints of different length (start loss taken off).
     static func markers(firstSprintMetres d1: Double, seconds t1: Double, secondSprintMetres d2: Double, seconds t2: Double,
                         startLoss: Double = 0) -> (mas: Double, mss: Double)? {
         let time1 = t1 - startLoss, time2 = t2 - startLoss
-        guard d1 > 0, d2 > 0, time1 > 0, time2 > 0, time1 != time2 else { return nil }
+        guard startLoss >= 0, d1 > 0, d2 > 0, time1 > 0, time2 > 0,
+              (d1 < d2 && time1 < time2) || (d1 > d2 && time1 > time2) else { return nil }
         let v1 = d1 / time1, v2 = d2 / time2
         let e1 = exp(-0.013 * time1), e2 = exp(-0.013 * time2)
         let reserve = (v1 - v2) / (e1 - e2)
         let mas = v1 - reserve * e1
+        guard mas > 0, reserve > 0, (mas + reserve).isFinite else { return nil }
         return (mas, mas + reserve)
     }
 
@@ -426,8 +449,9 @@ nonisolated struct HITCalculatorEntry: Hashable, Sendable {
         switch (goal, sprint) {
         case (.mas, _):
             // 5:00 is five minutes, not "no seconds".
-            let total = (number(minutes) ?? 0) * 60 + (number(seconds) ?? 0)
-            guard total > 0 else { return nil }
+            guard let mins = Athlete.trimmed(minutes).isEmpty ? 0 : number(minutes), mins >= 0,
+                  let secs = Athlete.trimmed(seconds).isEmpty ? 0 : number(seconds), secs >= 0 else { return nil }
+            let total = mins * 60 + secs
             return HITCalculator.mas(timeTrialMetres: metres, seconds: total)
         case (.mss, .oneSprint):
             guard let time = number(seconds), time > 0 else { return nil }
@@ -442,12 +466,14 @@ nonisolated struct HITCalculatorEntry: Hashable, Sendable {
     func sprintRange() -> ClosedRange<Double>? {
         guard let metres = number(distance), metres > 0, let time = number(seconds), time > 0,
               let low = HITCalculator.mss(sprintMetres: metres, seconds: time, tau: 0.65),
-              let high = HITCalculator.mss(sprintMetres: metres, seconds: time, tau: 0.85) else { return nil }
+              let high = HITCalculator.mss(sprintMetres: metres, seconds: time, tau: 0.85),
+              low <= high, (high * 100).isFinite else { return nil }
         return (low * 100).rounded() / 100...(high * 100).rounded() / 100
     }
 
     private func number(_ text: String) -> Double? {
-        Double(Athlete.trimmed(text))
+        guard let value = Double(Athlete.trimmed(text)), value.isFinite else { return nil }
+        return value
     }
 }
 

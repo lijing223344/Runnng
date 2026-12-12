@@ -146,3 +146,69 @@ struct CoachingColumns<Setup: View, Roster: View>: View {
         }
     }
 }
+
+/// Keep each pair together. A narrow split view or large type gets one field per row.
+struct PlanControlGrid<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            if typeSize <= .xLarge {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 2),
+                          spacing: 10, content: content)
+                    .frame(minWidth: 302)
+            }
+            VStack(spacing: 10, content: content)
+        }
+    }
+}
+
+struct PlanControl<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Text(title)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(DS.Colors.textSecondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            content()
+                .frame(minHeight: 44)
+        }
+        .padding(.top, 10)
+        .padding(.bottom, 4)
+        .frame(maxWidth: .infinity)
+        .background(DS.Colors.field, in: RoundedRectangle(cornerRadius: DS.Radius.md))
+        .overlay(RoundedRectangle(cornerRadius: DS.Radius.md).stroke(DS.Colors.fieldBorder))
+    }
+}
+
+struct PlanSetsEditor: View {
+    @Binding var count: Int?
+    @Binding var rest: Double?
+    let maxSets: Int
+    let maxRest: Double
+
+    var body: some View {
+        PlanControlGrid {
+            PlanControl(title: "hit_sets".localized) {
+                FloatingIntInputField(placeholder: "1", title: "hit_sets".localized, value: Binding(
+                    get: { count ?? 1 }, set: { count = min(maxSets, max(1, $0)) }
+                ), minValue: 1, maxValue: maxSets, accessibilityIdentifier: "plan_set_count", planUnit: "")
+            }
+            PlanControl(title: "hit_set_rest".localized) {
+                if (count ?? 1) > 1 {
+                    FloatingDoubleInputField(placeholder: "0", title: "hit_set_rest".localized, value: Binding(
+                        get: { rest ?? 0 }, set: { rest = min(maxRest, max(0, $0)) }
+                    ), minValue: 0, maxValue: maxRest, precision: 0...2, accessibilityIdentifier: "plan_set_rest",
+                       planUnit: "sec_label".localized)
+                } else {
+                    Text("—").foregroundStyle(DS.Colors.textSecondary)
+                }
+            }
+        }
+    }
+}

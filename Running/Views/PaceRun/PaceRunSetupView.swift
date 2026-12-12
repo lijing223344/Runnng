@@ -678,21 +678,12 @@ struct PaceRunGroupCard: View {
     }
 
     private func formatTime(_ seconds: Double) -> String {
-        let m = Int(seconds) / 60
-        let s = Int(seconds) % 60
-        let cs = Int((seconds.truncatingRemainder(dividingBy: 1) * 100).rounded())
-        if m > 0 {
-            return cs > 0 ? "\(m)'\(s).\(cs / 10)\"" : "\(m)'\(s)\""
-        }
-        return cs > 0
-            ? "\(s).\(cs / 10)\("sec_label".localized)"
-            : "\(s)\("sec_label".localized)"
+        TrainingIntensity.durationText(seconds)
     }
 
     private func formatPace() -> String {
         guard group.totalDistance > 0, group.totalTime > 0 else { return "--" }
-        let ps = group.totalTime / Double(group.totalDistance) * 1000
-        return String(format: "%d:%02d/km", Int(ps) / 60, Int(ps) % 60)
+        return TrainingIntensity.pacePerKilometre(seconds: group.totalTime, metres: Double(group.totalDistance)) + "/km"
     }
 }
 
@@ -716,6 +707,95 @@ struct StatChip: View {
     }
 }
 
+// Keep wheel gestures off the scrolling plan and apply all three fields together.
+private struct PaceTargetTimeEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var pickerMinutes: Int
+    @State var pickerSeconds: Int
+    @State var pickerCenti: Int
+    let commit: (Int, Int, Int) -> Void
+
+    private var maxMinutes: Int { Int(PacePlanLimits.maxTotalTimeSeconds / 60) }
+    private var isValid: Bool {
+        let time = Double(pickerMinutes * 60 + pickerSeconds) + Double(pickerCenti) / 100
+        return (PacePlanLimits.minSegmentTimeSeconds...PacePlanLimits.maxTotalTimeSeconds).contains(time)
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack {
+                HStack(spacing: 0) {
+                    // Minutes
+                    Picker("", selection: $pickerMinutes) {
+                        ForEach(0...maxMinutes, id: \.self) { m in
+                            Text("\(m)").tag(m)
+                        }
+                    }
+                    .pickerStyle(.wheel)
+                    .accessibilityLabel("min_label".localized)
+                    .frame(maxWidth: .infinity)
+                    .clipped()
+
+                    Text("min_label".localized)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.bottom, 2)
+
+                    // Seconds
+                    Picker("", selection: $pickerSeconds) {
+                        ForEach(0..<60) { s in
+                            Text(String(format: "%02d", s)).tag(s)
+                        }
+                    }
+                    .pickerStyle(.wheel)
+                    .accessibilityLabel("sec_label".localized)
+                    .frame(maxWidth: .infinity)
+                    .clipped()
+
+                    Text("sec_label".localized)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.bottom, 2)
+
+                    // Centiseconds
+                    Picker("", selection: $pickerCenti) {
+                        ForEach(Array(stride(from: 0, through: 99, by: 1)), id: \.self) { c in
+                            Text(String(format: "%02d", c)).tag(c)
+                        }
+                    }
+                    .pickerStyle(.wheel)
+                    .accessibilityLabel("cs_label".localized)
+                    .frame(maxWidth: .infinity)
+                    .clipped()
+
+                    Text("cs_label".localized)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.bottom, 2)
+                }
+                .frame(height: 170)
+            }
+            .padding(.horizontal, DS.Space.md)
+            .navigationTitle("total_time".localized)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("cancel".localized) { dismiss() }
+                        .accessibilityIdentifier("pace_time_cancel")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("confirm".localized) {
+                        commit(pickerMinutes, pickerSeconds, pickerCenti)
+                        dismiss()
+                    }
+                    .disabled(!isValid)
+                    .accessibilityIdentifier("pace_time_confirm")
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Group Editor
 
 struct PaceRunGroupEditorView: View {
@@ -725,6 +805,8 @@ struct PaceRunGroupEditorView: View {
     let isNew: Bool
 
     // MM:SS.cc wheels
+    @State private var showTimeEditor = false
+    @State private var didPrepareGroup = false
     @State private var pickerMinutes: Int = 0
     @State private var pickerSeconds: Int = 0
     @State private var pickerCenti:   Int = 0   // 0–99 centiseconds
@@ -825,21 +907,25 @@ struct PaceRunGroupEditorView: View {
                             segmentCard
                             timeCard
                         }
+                        setCard
                         intensityCard
                         countdownCard
-                        setCard
                         colorCard
                         soundCard
                     }
-                    .padding(.horizontal, 16)
+                    .frame(maxWidth: 660)
+                    .padding(.horizontal, DS.Space.page)
                     .padding(.top, 16)
                     .padding(.bottom, 40)
+                    .frame(maxWidth: .infinity)
                 }
                 .background(TrainingPageBackground())
                 .safeAreaInset(edge: .bottom) { editorBottomSaveBar }
                 .safeAreaInset(edge: .top, spacing: 0) { editorHeader }
                 .toolbar(.hidden, for: .navigationBar)
                 .onAppear {
+                    guard !didPrepareGroup else { return }
+                    didPrepareGroup = true
                     group = prepareGroupForEditor(group)
                     syncPickerFromGroup()
                     intensityText = TrainingIntensity.displayText(group.intensityPercent)
@@ -902,7 +988,7 @@ struct PaceRunGroupEditorView: View {
                 max(PacePlanLimits.minSegmentTimeSeconds, adjustedTotal)
             )
             group.customSegments = nil
-            group.segmentTime = group.totalTime / Double(max(1, group.segmentCount))
+            group.segmentTime = group.timeForSegment(0)
         }
         onSave(normalizeGroupForSave(group))
         dismiss()
@@ -962,19 +1048,10 @@ struct PaceRunGroupEditorView: View {
     // ── Sync helpers ────────────────────────────────────────────────
     private func syncPickerFromGroup() {
         let total = group.totalTime
-        pickerMinutes = Int(total) / 60
-        pickerSeconds = Int(total) % 60
-        pickerCenti   = Int((total.truncatingRemainder(dividingBy: 1) * 100).rounded())
-    }
-
-    /// When picker wheels change → distribute evenly to custom segments
-    private func distributeTimeToSegments() {
-        guard useCustomSegments, let segs = group.customSegments, !segs.isEmpty else { return }
-        let total = pickerTotalTime
-        let perSeg = total / Double(segs.count)
-        for i in segs.indices {
-            group.customSegments?[i].time = perSeg
-        }
+        let hundredths = Int((total * 100).rounded())
+        pickerMinutes = hundredths / 6000
+        pickerSeconds = (hundredths / 100) % 60
+        pickerCenti = hundredths % 100
     }
 
     private func prepareGroupForEditor(_ input: PaceRunGroup) -> PaceRunGroup {
@@ -1019,10 +1096,7 @@ struct PaceRunGroupEditorView: View {
                 PacePlanLimits.maxTotalTimeSeconds,
                 max(PacePlanLimits.minSegmentTimeSeconds, baselineTotal)
             )
-            prepared.segmentTime = max(
-                PacePlanLimits.minSegmentTimeSeconds,
-                prepared.totalTime / Double(max(1, prepared.segmentCount))
-            )
+            prepared.segmentTime = prepared.timeForSegment(0)
         }
         return prepared
     }
@@ -1172,9 +1246,9 @@ struct PaceRunGroupEditorView: View {
     // Initialize custom segments from current uniform config
     private func initCustomSegments() {
         let distances = group.segmentDistanceValues()
-        let timePerSeg = pickerTotalTime > 0 ? pickerTotalTime / Double(distances.count) : 30.0
         group.customSegments = distances.map { distance in
-            CustomSegment(distance: distance, time: timePerSeg)
+            let time = PaceRunGroup.splitSeconds(distance: distance, total: group.totalDistance, seconds: pickerTotalTime)
+            return CustomSegment(distance: distance, time: time > 0 ? time : 30)
         }
     }
 
@@ -1625,77 +1699,44 @@ struct PaceRunGroupEditorView: View {
     }
 
     private func formatSegTime(_ t: Double) -> String {
-        var totalCs = Int((max(0, t) * 100).rounded())
-        let m = totalCs / 6000
-        totalCs %= 6000
-        let s = totalCs / 100
-        let cs = totalCs % 100
-        if m > 0 {
-            return cs > 0 ? "\(m)'\(String(format: "%02d", s)).\(String(format: "%02d", cs))\"" : "\(m)'\(String(format: "%02d", s))\""
-        }
-        return cs > 0
-            ? "\(s).\(String(format: "%02d", cs))\("sec_label".localized)"
-            : "\(s)\("sec_label".localized)"
+        TrainingIntensity.durationText(t)
     }
 
     private func normalizeIntensityInput(_ input: String) -> String {
         TrainingIntensity.sanitizeInput(input)
     }
 
+    private var targetTimeText: String {
+        String(format: "%d:%02d.%02d", pickerMinutes, pickerSeconds, pickerCenti)
+    }
+
     private var timeCard: some View {
         EditorCard(title: "total_time".localized, icon: "timer", iconColor: .green) {
             VStack(spacing: 14) {
-                // MM : SS . cc  wheel picker
-                HStack(spacing: 0) {
-                    // Minutes
-                    Picker("", selection: $pickerMinutes) {
-                        ForEach(0..<60) { m in
-                            Text("\(m)").tag(m)
-                        }
+                Button {
+                    showTimeEditor = true
+                } label: {
+                    HStack(spacing: DS.Space.sm) {
+                        Text(targetTimeText)
+                            .font(.title2.weight(.semibold).monospacedDigit())
+                        Image(systemName: "square.and.pencil").foregroundStyle(DS.Colors.textSecondary)
                     }
-                    .pickerStyle(.wheel)
-                    .frame(maxWidth: .infinity)
-                    .clipped()
-
-                    Text("min_label".localized)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.bottom, 2)
-
-                    // Seconds
-                    Picker("", selection: $pickerSeconds) {
-                        ForEach(0..<60) { s in
-                            Text(String(format: "%02d", s)).tag(s)
-                        }
-                    }
-                    .pickerStyle(.wheel)
-                    .frame(maxWidth: .infinity)
-                    .clipped()
-
-                    Text("sec_label".localized)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.bottom, 2)
-
-                    // Centiseconds
-                    Picker("", selection: $pickerCenti) {
-                        ForEach(Array(stride(from: 0, through: 99, by: 1)), id: \.self) { c in
-                            Text(String(format: "%02d", c)).tag(c)
-                        }
-                    }
-                    .pickerStyle(.wheel)
-                    .frame(maxWidth: .infinity)
-                    .clipped()
-
-                    Text("cs_label".localized)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.bottom, 2)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .background(DS.Colors.field, in: RoundedRectangle(cornerRadius: DS.Radius.md))
+                    .contentShape(Rectangle())
                 }
-                .frame(height: 140)
-                .onChange(of: pickerMinutes) { _, _ in distributeTimeToSegments() }
-                .onChange(of: pickerSeconds) { _, _ in distributeTimeToSegments() }
-                .onChange(of: pickerCenti)   { _, _ in distributeTimeToSegments() }
+                .buttonStyle(.plain)
+                .accessibilityLabel("total_time".localized)
+                .accessibilityValue(targetTimeText)
+                .accessibilityIdentifier("pace_total_time")
+                .sheet(isPresented: $showTimeEditor) {
+                    PaceTargetTimeEditor(pickerMinutes: pickerMinutes, pickerSeconds: pickerSeconds, pickerCenti: pickerCenti) { m, s, cs in
+                        pickerMinutes = m
+                        pickerSeconds = s
+                        pickerCenti = cs
+                    }
+                    .presentationDetents([.height(312)])
+                }
 
                 Divider()
 
@@ -1712,12 +1753,18 @@ struct PaceRunGroupEditorView: View {
                     Divider().frame(height: 36)
                     liveStatCell(
                         label: "segment_time".localized,
-                        value: liveSegmentTime(),
-                        secondaryValue: hasNonDefaultIntensity ? liveEffectiveSegmentTime() : nil,
+                        value: hasNonDefaultIntensity ? liveEffectiveSegmentTime() : liveSegmentTime(),
                         color: .green
                     )
                     Divider().frame(height: 36)
-                    liveStatCell(label: "segment".localized, value: "\(group.segmentCount)", color: DS.Colors.paceRun)
+                    if group.segmentCount > 1, group.totalDistance % max(1, group.segmentDistance) != 0 {
+                        let last = group.totalDistance % max(1, group.segmentDistance)
+                        let seconds = PaceRunGroup.splitSeconds(distance: last, total: group.totalDistance,
+                                                               seconds: effectiveTotalTimeForSelectedIntensity ?? pickerTotalTime)
+                        liveStatCell(label: "pace_last_split".localized(with: last), value: formatSegTime(seconds), color: DS.Colors.paceRun)
+                    } else {
+                        liveStatCell(label: "segment".localized, value: "\(group.segmentCount)", color: DS.Colors.paceRun)
+                    }
                 }
                 .padding(.vertical, 4)
                 .background(DS.Colors.field)
@@ -1850,7 +1897,7 @@ struct PaceRunGroupEditorView: View {
     }
 
     private func liveFormatPace() -> String {
-        let t = pickerTotalTime
+        let t = effectiveTotalTimeForSelectedIntensity ?? pickerTotalTime
         guard group.totalDistance > 0, t > 0 else { return "--" }
         switch speedUnit {
         case 0: // m/s
@@ -1858,22 +1905,21 @@ struct PaceRunGroupEditorView: View {
         case 2: // km/h
             return String(format: "%.1f %@", Double(group.totalDistance) / t * 3.6, "km_per_h".localized)
         default: // min/km
-            let ps = t / Double(group.totalDistance) * 1000
-            return String(format: "%d:%02d%@", Int(ps) / 60, Int(ps) % 60, "/km".localized)
+            return TrainingIntensity.pacePerKilometre(seconds: t, metres: Double(group.totalDistance)) + "/km".localized
         }
     }
 
     private func liveSegmentTime() -> String {
         let t = pickerTotalTime
         guard group.segmentCount > 0, t > 0 else { return "--" }
-        let seg = t / Double(group.segmentCount)
+        let seg = PaceRunGroup.splitSeconds(distance: group.segmentDistance, total: group.totalDistance, seconds: t)
         return formatSegTime(seg)
     }
 
     private func liveEffectiveSegmentTime() -> String {
         guard group.segmentCount > 0,
               let effectiveTotalTimeForSelectedIntensity else { return "--" }
-        let seg = effectiveTotalTimeForSelectedIntensity / Double(group.segmentCount)
+        let seg = PaceRunGroup.splitSeconds(distance: group.segmentDistance, total: group.totalDistance, seconds: effectiveTotalTimeForSelectedIntensity)
         return formatSegTime(seg)
     }
 
@@ -1926,77 +1972,9 @@ struct PaceRunGroupEditorView: View {
     }
 
     private var setCard: some View {
-        EditorCard(title: "set_loop".localized, icon: "repeat", iconColor: DS.Colors.paceRun) {
-            VStack(spacing: 10) {
-                HStack {
-                    Text("set_count".localized)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(DS.Colors.textSecondary)
-                    Spacer()
-                    HStack(spacing: 4) {
-                        FloatingIntInputField(
-                            placeholder: "1",
-                            title: "set_count".localized,
-                            value: Binding(
-                                get: { group.setCount ?? 1 },
-                                set: { group.setCount = min(PacePlanLimits.maxSetCount, max(1, $0)) }
-                            ),
-                            width: 60,
-                            minValue: 1,
-                            maxValue: PacePlanLimits.maxSetCount
-                        )
-                        Text("set_unit".localized)
-                            .font(.system(size: 14))
-                            .foregroundStyle(DS.Colors.textSecondary)
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 12))
-                            .foregroundStyle(DS.Colors.textTertiary)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(DS.Colors.field)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .stroke(DS.Colors.fieldBorder, lineWidth: 1)
-                    )
-                }
-
-                HStack {
-                    Text("inter_set_rest".localized)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(DS.Colors.textSecondary)
-                    Spacer()
-                    HStack(spacing: 4) {
-                        FloatingDoubleInputField(
-                            placeholder: "0.00",
-                            title: "inter_set_rest".localized,
-                            value: Binding(
-                                get: { group.setRestTime ?? 0 },
-                                set: { group.setRestTime = min(PacePlanLimits.maxSetRestSeconds, max(0, $0)) }
-                            ),
-                            width: 70,
-                            minValue: 0,
-                            maxValue: PacePlanLimits.maxSetRestSeconds,
-                            precision: 0...2
-                        )
-                        Text("sec_label".localized)
-                            .font(.system(size: 14))
-                            .foregroundStyle(DS.Colors.textSecondary)
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 12))
-                            .foregroundStyle(DS.Colors.textTertiary)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(DS.Colors.field)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .stroke(DS.Colors.fieldBorder, lineWidth: 1)
-                    )
-                }
-            }
+        EditorCard(title: "set_loop".localized, icon: "square.stack.3d.up.fill", iconColor: DS.Colors.paceRun) {
+            PlanSetsEditor(count: $group.setCount, rest: $group.setRestTime,
+                           maxSets: PacePlanLimits.maxSetCount, maxRest: PacePlanLimits.maxSetRestSeconds)
         }
     }
 
@@ -2030,6 +2008,8 @@ struct PaceRunGroupEditorView: View {
     private var soundCard: some View {
         EditorCard(title: "sound_settings".localized, icon: "speaker.wave.2.fill", iconColor: DS.Colors.paceRun) {
             VStack(spacing: 0) {
+                TrainingSoundSetMenu(start: $group.startSound, middle: $group.segmentSound, finish: $group.endSound, isPace: true)
+                Divider()
                 soundRow(label: "start_sound".localized, selection: $group.startSound, identifier: "pace_cue_start_row")
                 Divider().padding(.leading, 4)
                 soundRow(label: "segment_sound".localized, selection: $group.segmentSound, identifier: "pace_cue_segment_row")
@@ -2071,7 +2051,7 @@ struct PaceRunGroupEditorView: View {
             normalized.segmentTime = normalized.totalTime / Double(max(1, trimmed.count))
         } else {
             normalized.customSegments = nil
-            normalized.segmentTime = max(PacePlanLimits.minSegmentTimeSeconds, normalized.totalTime / Double(max(1, normalized.segmentCount)))
+            normalized.segmentTime = normalized.timeForSegment(0)
         }
         return normalized
     }
@@ -2089,8 +2069,8 @@ struct EditorCard<Content: View>: View {
         VStack(alignment: .leading, spacing: DS.Space.lg) {
             HStack(spacing: DS.Space.sm) {
                 Image(systemName: icon)
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(DS.Colors.textTertiary)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DS.Colors.ink(for: iconColor))
 
                 Text(title)
                     .font(.system(size: 15, weight: .medium))
@@ -2098,6 +2078,7 @@ struct EditorCard<Content: View>: View {
             }
             content()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .dsCard()
     }
 }

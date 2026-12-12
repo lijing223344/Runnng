@@ -3,7 +3,7 @@ import AVFoundation
 /// Deterministic mono cues, rendered once into the device's playback format.
 /// All offsets are measured from the event, never from the previous note's end.
 nonisolated enum TrainingCueSynthesis {
-    private enum Voice { case pulse, bell, horn, block, coach, arena }
+    private enum Voice { case pulse, bell, horn, block, coach, arena, gate, pea, round, reed }
 
     private struct Note {
         let offset: Double
@@ -21,6 +21,22 @@ nonisolated enum TrainingCueSynthesis {
 
     private static func score(_ type: SoundType) -> (Voice, [Note])? {
         switch type {
+        case .gateStart: return (.gate, [Note(0, 2080, 0.36)])
+        case .gateSplit: return (.gate, [Note(0, 2320, 0.082)])
+        case .gateRest: return (.gate, [Note(0, 1040, 0.12), Note(0.20, 1040, 0.12)])
+        case .gateFinish: return (.gate, [Note(0, 2080, 0.10), Note(0.16, 2080, 0.10), Note(0.32, 1040, 0.36)])
+        case .peaStart: return (.pea, [Note(0, 2530, 0.48)])
+        case .peaSplit: return (.pea, [Note(0, 2660, 0.122)])
+        case .peaRest: return (.pea, [Note(0, 2440, 0.157), Note(0.242, 2455, 0.145)])
+        case .peaFinish: return (.pea, [Note(0, 2550, 0.136), Note(0.21, 2460, 0.485)])
+        case .roundStart: return (.round, [Note(0, 872, 0.62)])
+        case .roundSplit: return (.round, [Note(0, 1310, 0.16)])
+        case .roundRest: return (.round, [Note(0, 765, 0.196), Note(0.235, 765, 0.32)])
+        case .roundFinish: return (.round, [Note(0, 872, 0.15), Note(0.18, 872, 0.15), Note(0.36, 872, 0.34)])
+        case .reedStart: return (.reed, [Note(0, 575, 0.40)])
+        case .reedSplit: return (.reed, [Note(0, 698, 0.118)])
+        case .reedRest: return (.reed, [Note(0, 460, 0.143), Note(0.238, 460, 0.18)])
+        case .reedFinish: return (.reed, [Note(0, 574, 0.145), Note(0.245, 518, 0.45)])
         case .coachStart: return (.coach, [Note(0, 2880, 0.54)])
         case .coachSplit: return (.coach, [Note(0, 3080, 0.125)])
         case .coachRest: return (.coach, [Note(0, 2720, 0.138), Note(0.225, 2720, 0.138)])
@@ -89,6 +105,28 @@ nonisolated enum TrainingCueSynthesis {
                         let body = sin(pitch) + 0.23 * sin(2 * pitch + 0.5) + 0.14 * sin(pitch + tau * 34 * t)
                         value = tanh(1.35 * body)
                     }
+                case .gate:
+                    // A clean piezo transducer. A quiet octave survives small speakers.
+                    value = tanh(1.24 * (sin(phase) + 0.14 * sin(phase * 2)))
+                case .pea:
+                    // The moving ball interrupts airflow. The trill accelerates
+                    // as pressure builds and the pitch bends down on release.
+                    let air = t - 0.0011 * (1 - exp(-t / 0.011)) - 1.2 * pow(max(0, t - note.length + 0.03), 2)
+                    let roll = 2 * Double.pi * (29 * t - 0.19 * (1 - exp(-35 * t))) + 0.23 * sin(52 * t)
+                    let carrier = 2 * Double.pi * note.hz * air + 0.46 * sin(roll)
+                    let cavity = sin(carrier) + 0.29 * sin(1.031 * carrier) + 0.09 * sin(2 * carrier)
+                    value = tanh(1.95 * cavity) * (0.83 + 0.17 * cos(roll))
+                case .round:
+                    // A struck metal shell with a beating rim mode and a fast
+                    // inharmonic attack. The tail is damped before the next hit.
+                    let rim = sin(phase) + 0.23 * sin(1.006 * phase)
+                    let strike = 0.56 * sin(2.485 * phase) * exp(-9 * t) + 0.33 * sin(4.19 * phase) * exp(-28 * t)
+                    value = tanh(2.5 * (rim * exp(-2.15 * t / note.length) + strike))
+                case .reed:
+                    let p = phase - 0.55 * (1 - exp(-90 * t)) + 0.05 * sin(49 * t)
+                    let low = sin(p) + 0.55 * sin(2 * p) + 0.35 * sin(3 * p)
+                    let high = sin(1.266 * p) + 0.46 * sin(2.532 * p)
+                    value = tanh(1.64 * (low + 0.76 * high))
                 case .pulse:
                     value = sin(phase) + 0.19 * sin(3 * phase) + 0.06 * sin(5 * phase)
                 case .bell:

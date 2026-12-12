@@ -184,6 +184,27 @@ struct FloatingTextInputField: View {
     }
 }
 
+private struct PlanNumberLabel: View {
+    let value: String
+    let unit: String
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(value)
+                .font(.title3.weight(.semibold).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            if !unit.isEmpty { Text(unit).font(.subheadline) }
+            Image(systemName: "square.and.pencil")
+                .font(.footnote)
+                .foregroundStyle(DS.Colors.textSecondary)
+                .accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .contentShape(Rectangle())
+    }
+}
+
 struct FloatingIntInputField: View {
     let placeholder: String
     let title: String
@@ -192,6 +213,7 @@ struct FloatingIntInputField: View {
     var minValue: Int? = nil
     var maxValue: Int? = nil
     var accessibilityIdentifier: String? = nil
+    var planUnit: String? = nil
 
     @State private var showEditor = false
     @State private var draft = ""
@@ -201,14 +223,20 @@ struct FloatingIntInputField: View {
             draft = ""
             showEditor = true
         } label: {
-            Text("\(value)")
-                .font(.system(size: 15, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 2)
-                .frame(width: width, alignment: .trailing)
-                .frame(minHeight: 34, alignment: .trailing)
-                .contentShape(Rectangle())
+            if let planUnit {
+                PlanNumberLabel(value: "\(value)", unit: planUnit)
+                    .accessibilityLabel(title)
+                    .accessibilityValue("\(value)" + " " + planUnit)
+            } else {
+                Text("\(value)")
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 2)
+                    .frame(width: width, alignment: .trailing)
+                    .frame(minHeight: 34, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(accessibilityIdentifier ?? "floating_int_input_field")
@@ -245,6 +273,7 @@ struct FloatingDoubleInputField: View {
     var maxValue: Double? = nil
     var precision: ClosedRange<Int> = 0...2
     var accessibilityIdentifier: String? = nil
+    var planUnit: String? = nil
 
     @State private var showEditor = false
     @State private var draft = ""
@@ -259,14 +288,20 @@ struct FloatingDoubleInputField: View {
             draft = ""
             showEditor = true
         } label: {
-            Text(displayText)
-                .font(.system(size: 15, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 2)
-                .frame(width: width, alignment: .trailing)
-                .frame(minHeight: 34, alignment: .trailing)
-                .contentShape(Rectangle())
+            if let planUnit {
+                PlanNumberLabel(value: displayText, unit: planUnit)
+                    .accessibilityLabel(title)
+                    .accessibilityValue(displayText + " " + planUnit)
+            } else {
+                Text(displayText)
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 2)
+                    .frame(width: width, alignment: .trailing)
+                    .frame(minHeight: 34, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(accessibilityIdentifier ?? "floating_double_input_field")

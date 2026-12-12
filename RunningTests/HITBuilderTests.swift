@@ -54,8 +54,10 @@ final class HITBuilderTests: XCTestCase {
         XCTAssertEqual(allOut.methods, [.asr])
         XCTAssertNil(allOut.restSeconds)
         XCTAssertEqual(allOut.restGuide, ">2min")
-        XCTAssertEqual(allOut.defaultRestSeconds, 120)
-        XCTAssertEqual(template("RST", "2sec").defaultRestSeconds, 20)
+        XCTAssertEqual(allOut.defaultRestSeconds, 125)
+        XCTAssertEqual(template("RST", "2sec").defaultRestSeconds, 19.5)
+        XCTAssertEqual(template("E-SIT", "20sec").defaultRestSeconds, 115)
+        XCTAssertEqual(template("IR", "10sec").asr, D(from: 0, to: 10))
     }
 
     func testVolumeSetsAndRestReadFromThePrintedText() {
@@ -139,6 +141,14 @@ final class HITBuilderTests: XCTestCase {
         XCTAssertEqual(lanes[3].maxDeviation, 3.0 / 64, accuracy: 1e-9)
     }
 
+    func testEachAthleteIsWithinTheSelectedToleranceAfterRounding() {
+        let runners = [100, 100, 100, 100, 88].map { plan(UUID(), $0) }
+        let lanes = HITEngine.groups(for: runners, allowedDiff: 0.075)
+        XCTAssertEqual(lanes.map(\.target), [100, 88])
+        XCTAssertTrue(lanes.allSatisfy { $0.maxDeviation <= 0.075 })
+        XCTAssertEqual(Set(lanes.flatMap(\.members)), Set(runners))
+    }
+
     func testAnEmptyBandGetsNoLaneAndACloseSquadSharesOne() {
         let a = UUID(), b = UUID(), c = UUID(), d = UUID()
         let spread = HITEngine.groups(for: [plan(a, 64), plan(b, 95), plan(c, 95), plan(d, 95)], allowedDiff: 0.075)
@@ -150,7 +160,7 @@ final class HITBuilderTests: XCTestCase {
         XCTAssertEqual(close[0].target, 101, "the mean 100.5 rounds away from zero")
 
         XCTAssertTrue(HITEngine.groups(for: [], allowedDiff: 0.075).isEmpty)
-        XCTAssertEqual(HITGroup(index: 27, target: 50, members: []).letter, "B", "more than a squad's worth of lanes wrap")
+        XCTAssertEqual(HITGroup(index: 27, target: 50, members: []).letter, "B2", "lane identifiers must remain unique after Z")
     }
 
     // MARK: Markers
@@ -221,6 +231,21 @@ final class HITBuilderTests: XCTestCase {
         XCTAssertNil(HITCalculator.mas(timeTrialMetres: 1500, seconds: 0))
         XCTAssertNil(HITCalculator.mss(sprintMetres: 40, seconds: 5.1, reactionLoss: 6))
         XCTAssertNil(HITCalculator.markers(firstSprintMetres: 100, seconds: 12, secondSprintMetres: 400, seconds: 12))
+    }
+
+    func testMarkerInputsRespectTheSelectedTestAndRejectInvalidResults() {
+        for distance in ["1199", "2201", "NaN"] {
+            XCTAssertNil(HITCalculatorEntry(distance: distance, minutes: "5").speed(for: .mas))
+        }
+        for seconds in ["-1", "abc", "inf"] {
+            XCTAssertNil(HITCalculatorEntry(distance: "1500", minutes: "5", seconds: seconds).speed(for: .mas))
+        }
+        for distance in ["9", "41", "100"] {
+            XCTAssertNil(HITCalculatorEntry(distance: distance, seconds: "5.1").sprintRange())
+        }
+        XCTAssertNil(HITCalculatorEntry(distance: "40", seconds: "NaN").sprintRange())
+        XCTAssertNil(HITCalculator.mss(mas: 5, sprintMetres: 100, seconds: 30))
+        XCTAssertNil(HITCalculator.markers(firstSprintMetres: 100, seconds: 12, secondSprintMetres: 100, seconds: 16))
     }
 
     func testTheCalculatorReadsItsBoxesTheWayEachTestNeeds() {

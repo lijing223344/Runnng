@@ -70,6 +70,44 @@ final class WatchTrainingTimelineTests: XCTestCase {
         XCTAssertEqual(clock.reading(at: 22.5).set, 2)
     }
 
+    func testPreviewAndLivePaceRoundOnceAtTheMinuteBoundary() {
+        XCTAssertEqual(TrainingIntensity.pacePerKilometre(seconds: 35.96, metres: 100), "6:00")
+        XCTAssertEqual(TrainingIntensity.pacePerKilometre(seconds: 15 / 0.9, metres: 100), "2:47")
+        XCTAssertEqual(TrainingIntensity.pacePerKilometre(seconds: 6, metres: 50), "2:00")
+        XCTAssertEqual(TrainingIntensity.pacePerKilometre(seconds: 6, metres: 0), "--")
+        XCTAssertNil(TrainingIntensity.parsePercent("inf"))
+        XCTAssertTrue(TrainingIntensity.durationText(15.07).hasPrefix("15.07"))
+        XCTAssertEqual(TrainingIntensity.durationText(59.999), "1'00\"")
+    }
+
+    func testPaceSplitTimesIgnoreOldEqualTimeCacheAndKeepCustomTimes() throws {
+        var group = PaceRunGroup(totalDistance: 250, segmentDistance: 100, totalTime: 30)
+        group.segmentTime = 10
+        let plan = try JSONDecoder().decode(PaceRunGroup.self, from: JSONEncoder().encode(group))
+        XCTAssertEqual(plan.segmentTime, 12)
+        XCTAssertEqual((0..<3).map(plan.timeForSegment), [12, 12, 6])
+        group.customSegments = [.init(distance: 100, time: 11), .init(distance: 150, time: 19)]
+        XCTAssertEqual((0..<2).map(group.timeForSegment), [11, 19])
+        let metric = PaceRunGroup(totalDistance: 1500, segmentDistance: 200, totalTime: 300)
+        XCTAssertEqual(metric.timeForSegment(7), 20)
+        XCTAssertEqual((0..<8).map(metric.timeForSegment).reduce(0, +), 300)
+    }
+
+    func testFractionalIntervalAndRecoverySurviveSyncWithoutRoundingDrift() throws {
+        var group = IntervalGroup(runTime: 15, restTime: 10, repetitions: 6)
+        let copy = try XCTUnwrap(group.scaledCopy(percent: 90))
+        let duration = (6 * 15.0 + 5 * 10.0) / 0.9
+        XCTAssertEqual(copy.totalPlannedDuration(), duration, accuracy: 1e-8)
+        group.setUniformRun(seconds: 15.0 / 0.9)
+        let synced = try JSONDecoder().decode(IntervalGroup.self, from: JSONEncoder().encode(group))
+        XCTAssertEqual(synced.runTime, 17)
+        XCTAssertEqual(synced.runTimeForRep(0), 15.0 / 0.9, accuracy: 1e-9)
+        let clock = try XCTUnwrap(WatchTrainingTimeline(interval: synced, countdown: 3))
+        XCTAssertEqual(clock.duration, 150, accuracy: 1e-8)
+        XCTAssertEqual(clock.reading(at: 16.6).phase, .run)
+        XCTAssertNotEqual(clock.reading(at: 16.7).phase, .run)
+    }
+
     func testSetRestAndPartialFinalSegment() throws {
         let group = PaceRunGroup(totalDistance: 250, segmentDistance: 100, totalTime: 30, setCount: 3, setRestTime: 4)
         let clock = try XCTUnwrap(WatchTrainingTimeline(pace: group, countdown: 3))

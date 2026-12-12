@@ -187,11 +187,9 @@ struct FieldTestResultsBody: View {
             let changeText = change.map { FieldTestLook.signed($0) + " " + "field_test_unit_m".localized }
                 ?? "field_test_first_time".localized
             let vo2max = result.score.vo2maxEstimate.map { FieldTestLook.decimal($0, places: 1) } ?? "—"
-            return [
-                ("", metres),
-                (change == nil ? "" : "field_test_col_change", changeText),
-                ("field_test_col_vo2max", vo2max)
-            ]
+            var columns = [("", metres), (change == nil ? "" : "field_test_col_change", changeText)]
+            if result.score.vo2maxEstimate != nil { columns.append(("field_test_col_vo2max", vo2max)) }
+            return columns
         case .intermittentFitness, .shuttleBeep:
             let masTitle = kind.family == .shuttleBeep ? "field_test_col_mas_plain" : "field_test_col_mas"
             let mas = FieldTestMarker.masMps(for: result).map { FieldTestLook.decimal($0) + " m/s" } ?? "—"

@@ -621,8 +621,7 @@ struct GroupTrainingCard: View {
         case 0: return String(format: "%.2f", dist / time)
         case 2: return String(format: "%.1f", dist / time * 3.6)
         default:
-            let paceSeconds = time / dist * 1000
-            return String(format: "%d:%02d", Int(paceSeconds) / 60, Int(paceSeconds) % 60)
+            return TrainingIntensity.pacePerKilometre(seconds: time, metres: dist)
         }
     }
 

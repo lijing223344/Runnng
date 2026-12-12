@@ -17,12 +17,21 @@ nonisolated enum SoundType: String, CaseIterable, Identifiable {
     case coachStart, coachSplit, coachRest, coachFinish
     case arenaStart, arenaSplit, arenaRest, arenaFinish
 
+    case gateStart, gateSplit, gateRest, gateFinish
+    case peaStart, peaSplit, peaRest, peaFinish
+    case roundStart, roundSplit, roundRest, roundFinish
+    case reedStart, reedSplit, reedRest, reedFinish
+
+    static let gateCases: [SoundType] = [.gateStart, .gateSplit, .gateRest, .gateFinish]
+    static let peaCases: [SoundType] = [.peaStart, .peaSplit, .peaRest, .peaFinish]
+    static let roundCases: [SoundType] = [.roundStart, .roundSplit, .roundRest, .roundFinish]
+    static let reedCases: [SoundType] = [.reedStart, .reedSplit, .reedRest, .reedFinish]
     static let coachCases: [SoundType] = [.coachStart, .coachSplit, .coachRest, .coachFinish]
     static let arenaCases: [SoundType] = [.arenaStart, .arenaSplit, .arenaRest, .arenaFinish]
     static let timingCases: [SoundType] = [.startTriad, .splitTick, .restBell, .finishArpeggio]
     static let trackCases: [SoundType] = [.trackStart, .trackSplit, .trackRest, .trackFinish]
     static let woodCases: [SoundType] = [.woodStart, .woodSplit, .woodRest, .woodFinish]
-    static var synthesizedCases: [SoundType] { coachCases + arenaCases + timingCases + trackCases + woodCases }
+    static var synthesizedCases: [SoundType] { sets.flatMap(\.sounds) }
 
     static var fieldCases: [SoundType] {
         [.whistleShort, .whistleStandard, .whistleQixinlu, .whistleDouble, .whistleTriple, .airHorn, .buzzer]
@@ -30,9 +39,17 @@ nonisolated enum SoundType: String, CaseIterable, Identifiable {
 
     static let groups: [(title: String, sounds: [SoundType])] = [
         ("sound_group_coach", coachCases), ("sound_group_arena", arenaCases),
-        ("sound_group_field", fieldCases), ("sound_group_track", trackCases),
+        ("sound_group_field", fieldCases),
+        ("sound_group_gate", gateCases),
+        ("sound_group_pea", peaCases),
+        ("sound_group_round", roundCases),
+        ("sound_group_reed", reedCases),
+        ("sound_group_track", trackCases),
         ("sound_group_timing", timingCases), ("sound_group_wood", woodCases)
     ]
+    /// Each complete set has the same roles in playback order. The legacy
+    /// collection contains individual samples, not a matched set.
+    static var sets: [(title: String, sounds: [SoundType])] { groups.filter { $0.sounds.count == 4 } }
     static var paletteOrder: [SoundType] { groups.flatMap(\.sounds) }
 
     var id: String { rawValue }
@@ -58,6 +75,22 @@ nonisolated enum SoundType: String, CaseIterable, Identifiable {
         case .woodSplit: return "sound_wood_split"
         case .woodRest: return "sound_wood_rest"
         case .woodFinish: return "sound_wood_finish"
+        case .gateStart: return "sound_gate_start"
+        case .gateSplit: return "sound_gate_split"
+        case .gateRest: return "sound_gate_rest"
+        case .gateFinish: return "sound_gate_finish"
+        case .peaStart: return "sound_pea_start"
+        case .peaSplit: return "sound_pea_split"
+        case .peaRest: return "sound_pea_rest"
+        case .peaFinish: return "sound_pea_finish"
+        case .roundStart: return "sound_round_start"
+        case .roundSplit: return "sound_round_split"
+        case .roundRest: return "sound_round_rest"
+        case .roundFinish: return "sound_round_finish"
+        case .reedStart: return "sound_reed_start"
+        case .reedSplit: return "sound_reed_split"
+        case .reedRest: return "sound_reed_rest"
+        case .reedFinish: return "sound_reed_finish"
         case .coachStart: return "sound_coach_start"
         case .coachSplit: return "sound_coach_split"
         case .coachRest: return "sound_coach_rest"
@@ -91,6 +124,22 @@ nonisolated enum SoundType: String, CaseIterable, Identifiable {
         case .woodSplit: return "sound_hint_wood_split"
         case .woodRest: return "sound_hint_wood_rest"
         case .woodFinish: return "sound_hint_wood_finish"
+        case .gateStart: return "sound_hint_gate_start"
+        case .gateSplit: return "sound_hint_gate_split"
+        case .gateRest: return "sound_hint_gate_rest"
+        case .gateFinish: return "sound_hint_gate_finish"
+        case .peaStart: return "sound_hint_pea_start"
+        case .peaSplit: return "sound_hint_pea_split"
+        case .peaRest: return "sound_hint_pea_rest"
+        case .peaFinish: return "sound_hint_pea_finish"
+        case .roundStart: return "sound_hint_round_start"
+        case .roundSplit: return "sound_hint_round_split"
+        case .roundRest: return "sound_hint_round_rest"
+        case .roundFinish: return "sound_hint_round_finish"
+        case .reedStart: return "sound_hint_reed_start"
+        case .reedSplit: return "sound_hint_reed_split"
+        case .reedRest: return "sound_hint_reed_rest"
+        case .reedFinish: return "sound_hint_reed_finish"
         case .coachStart: return "sound_hint_coach_start"
         case .coachSplit: return "sound_hint_coach_split"
         case .coachRest: return "sound_hint_coach_rest"

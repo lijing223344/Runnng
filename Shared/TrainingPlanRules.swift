@@ -26,6 +26,19 @@ extension PaceRunGroup {
         1 + (max(1, total) - 1) / max(1, step)
     }
 
+    /// Uniform pace means constant speed, even when the last split is short.
+    /// Old plans cached total time / split count. Never schedule off that cache.
+    static func splitSeconds(distance: Int, total: Int, seconds: Double) -> Double {
+        guard total > 0, seconds.isFinite, seconds > 0 else { return 0 }
+        return seconds * Double(min(total, max(0, distance))) / Double(total)
+    }
+
+    func timeForSegment(_ index: Int) -> Double {
+        guard index >= 0, index < segmentCount else { return 0 }
+        if let segments = customSegments, !segments.isEmpty { return segments[index].time }
+        return Self.splitSeconds(distance: Int(distanceForSegment(index)), total: totalDistance, seconds: totalTime)
+    }
+
     /// Get distance for segment at index
     func distanceForSegment(_ index: Int) -> Double {
         guard index >= 0, index < segmentCount else { return 0 }
@@ -42,5 +55,25 @@ extension PaceRunGroup {
             return metersPerSet * effectiveSetCount
         }
         return max(0, totalDistance) * effectiveSetCount
+    }
+}
+
+extension IntervalGroup {
+    var uniformRunSeconds: Double {
+        guard let exact = preciseRunTime, exact.isFinite, exact >= 1,
+              exact <= Double(IntervalPlanLimits.maxRunTimeSeconds),
+              exact.rounded() == Double(runTime) else { return Double(max(0, runTime)) }
+        return exact
+    }
+
+    mutating func setUniformRun(seconds: Double) {
+        let duration = min(Double(IntervalPlanLimits.maxRunTimeSeconds), max(1, seconds))
+        runTime = Int(duration.rounded())
+        preciseRunTime = duration == Double(runTime) ? nil : duration
+    }
+
+    var meanRunSeconds: Double {
+        guard let repeats = customRepeats, !repeats.isEmpty else { return uniformRunSeconds }
+        return repeats.reduce(0) { $0 + $1.runTime } / Double(repeats.count)
     }
 }
