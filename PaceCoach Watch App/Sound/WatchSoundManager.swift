@@ -1,24 +1,43 @@
 import AVFoundation
+import OSLog
 import WatchKit
 
 /// Lightweight sound manager for watchOS.
 /// Prefers the same bundled whistle samples as iPhone, with synthesis as fallback.
+///
+/// Audio-session lifecycle mirrors the iPhone `SoundManager`: watchOS stops an
+/// `AVAudioEngine` whenever the system interrupts audio (alarm, call, Siri,
+/// AirPods route change) or resets media services. Without re-activating the
+/// session the engine can never be restarted, which leaves the training UI
+/// ticking while every cue is silently dropped.
 class WatchSoundManager {
     static let shared = WatchSoundManager()
 
-    private let engine = AVAudioEngine()
-    private let mixer = AVAudioMixerNode()
+    // `var` rather than `let`: after a media-services reset every AVAudio
+    // object tied to the old stack is invalid and has to be replaced.
+    private var engine = AVAudioEngine()
+    private var mixer = AVAudioMixerNode()
     private let volumeKey = "watch_sound_volume"
     private let sampleRate: Double = 44_100
     private var cache: [String: AVAudioPCMBuffer] = [:]
     private let audioFormat: AVAudioFormat?
     private var volume: Float
 
-    private let poolSize = 4
+    /// The iPhone console runs eight nodes so a 1.35 s whistle is never cut off
+    /// by the next cue landing on the same node.
+    private let poolSize = 8
     private var playerPool: [AVAudioPlayerNode] = []
     private var nextPlayerIndex = 0
     private var isPrepared = false
     private var isAudioAvailable = true
+
+    private var sessionObservers: [NSObjectProtocol] = []
+    private let keepAliveSampleAmplitude: Float = 0.00008
+    private var keepAlivePlayer: AVAudioPlayerNode?
+    private var keepAliveBuffer: AVAudioPCMBuffer?
+    private var runtimeSupportRefCount = 0
+    private var lastScheduledAt: TimeInterval = 0
+    private var lastScheduledKey = ""
 
     // Drive/loudness constants (same as iPhone)
     private let globalLoudnessDrive: Float = 1.20
@@ -35,22 +54,41 @@ class WatchSoundManager {
         }
     }
 
+    deinit {
+        for observer in sessionObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
     // MARK: - Setup (lazy)
 
     private func ensurePrepared() {
         guard !isPrepared, isAudioAvailable, audioFormat != nil else { return }
         setupAudioSession()
         setupEngine()
+        registerAudioSessionObservers()
         prebakeAllSounds()
         isPrepared = true
     }
 
     private func setupAudioSession() {
+        let session = AVAudioSession.sharedInstance()
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default)
+            // A2DP is the watchOS-supported option that keeps a paired AirPods
+            // route from swallowing the cue. HFP/AirPlay are iOS-only here.
+            try session.setCategory(
+                .playback,
+                mode: .default,
+                options: [.allowBluetoothA2DP]
+            )
+        } catch {
+            debugLog("WatchSoundManager: setCategory failed: \(error)")
+        }
+        do {
             try session.setActive(true)
-        } catch {}
+        } catch {
+            debugLog("WatchSoundManager: setActive failed: \(error)")
+        }
     }
 
     private func setupEngine() {
@@ -59,18 +97,126 @@ class WatchSoundManager {
         engine.connect(mixer, to: engine.mainMixerNode, format: audioFormat)
         engine.mainMixerNode.outputVolume = 1.0
         mixer.outputVolume = volume
-        do { try engine.start() } catch {}
+        // Attach every node before the first start so the graph is never
+        // reconfigured underneath a running engine.
         for _ in 0..<poolSize {
             let player = AVAudioPlayerNode()
             engine.attach(player)
             engine.connect(player, to: mixer, format: audioFormat)
             playerPool.append(player)
         }
+        do { try engine.start() } catch {
+            debugLog("WatchSoundManager: initial engine start failed: \(error)")
+        }
+    }
+
+    private func registerAudioSessionObservers() {
+        guard sessionObservers.isEmpty else { return }
+        let center = NotificationCenter.default
+
+        let interruption = center.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self else { return }
+            let rawType = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) ?? 0
+            let type = AVAudioSession.InterruptionType(rawValue: rawType) ?? .ended
+            switch type {
+            case .began:
+                break
+            case .ended:
+                let options = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
+                let shouldResume = options & AVAudioSession.InterruptionOptions.shouldResume.rawValue != 0
+                guard shouldResume else { return }
+                self.recoverAudioAfterInterruption()
+            @unknown default:
+                self.recoverAudioAfterInterruption()
+            }
+        }
+
+        let routeChange = center.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.recoverAudioAfterInterruption()
+        }
+
+        let mediaReset = center.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.rebuildAfterMediaServicesReset()
+        }
+
+        sessionObservers = [interruption, routeChange, mediaReset]
+    }
+
+    /// The engine and its pool are torn down by the system while another app
+    /// holds audio. Re-activating the session is mandatory — `engine.start()`
+    /// on a deactivated session always throws and used to be swallowed.
+    private func recoverAudioAfterInterruption() {
+        guard isAudioAvailable else { return }
+        setupAudioSession()
+        resetPlayerPool()
+        ensureEngineRunning()
+        if runtimeSupportRefCount > 0 {
+            startKeepAlivePlayback()
+        }
+    }
+
+    /// Media services were reset: every AVAudio object is invalid, so the whole
+    /// graph has to be rebuilt rather than merely restarted.
+    ///
+    /// The stale objects must not be touched again — calling `stop()`/`reset()`
+    /// on them, or re-attaching the old mixer to a reset engine, raises an
+    /// Objective-C exception that Swift cannot catch. Drop the references and
+    /// build a brand new graph instead.
+    private func rebuildAfterMediaServicesReset() {
+        guard isAudioAvailable, audioFormat != nil else { return }
+        setupAudioSession()
+        playerPool.removeAll()
+        keepAlivePlayer = nil
+        keepAliveBuffer = nil
+        cache.removeAll()
+        engine = AVAudioEngine()
+        mixer = AVAudioMixerNode()
+        setupEngine()
+        prebakeAllSounds()
+        if runtimeSupportRefCount > 0 {
+            startKeepAlivePlayback()
+        }
+    }
+
+    /// Stop every pooled node so stale buffers scheduled before an interruption
+    /// cannot fire against a restarted engine.
+    private func resetPlayerPool() {
+        for player in playerPool {
+            player.stop()
+        }
+        keepAlivePlayer?.stop()
     }
 
     private func ensureEngineRunning() {
+        guard isAudioAvailable else { return }
         guard !engine.isRunning else { return }
-        do { try engine.start() } catch {}
+        do {
+            try engine.start()
+        } catch {
+            // A deactivated session makes start() throw. Re-activate once
+            // before giving up, otherwise every later cue is dropped.
+            debugLog("WatchSoundManager: engine start failed, reactivating session: \(error)")
+            setupAudioSession()
+            do {
+                try engine.start()
+            } catch {
+                debugLog("WatchSoundManager: engine start retry failed: \(error)")
+            }
+        }
     }
 
     // MARK: - Pre-bake
@@ -229,20 +375,120 @@ class WatchSoundManager {
         }
     }
 
+    // MARK: - Training Runtime Support
+
+    /// Hold the audio session alive for the whole workout. watchOS recycles an
+    /// idle session quickly, and a cue scheduled on a recycled session is
+    /// dropped — which reads to the athlete as "the watch stopped making
+    /// sounds" while the timer keeps running.
+    func beginTrainingRuntimeSupport() {
+        runtimeSupportRefCount += 1
+        guard isAudioAvailable else { return }
+        ensurePrepared()
+        setupAudioSession()
+        ensureEngineRunning()
+        startKeepAlivePlayback()
+    }
+
+    func endTrainingRuntimeSupport() {
+        runtimeSupportRefCount = max(0, runtimeSupportRefCount - 1)
+        guard runtimeSupportRefCount == 0 else { return }
+        stopKeepAlivePlayback()
+    }
+
+    private func makeKeepAlivePlayerIfNeeded() {
+        guard keepAlivePlayer == nil, let audioFormat else { return }
+        let player = AVAudioPlayerNode()
+        engine.attach(player)
+        engine.connect(player, to: mixer, format: audioFormat)
+        keepAlivePlayer = player
+    }
+
+    private func makeKeepAliveBufferIfNeeded() {
+        guard keepAliveBuffer == nil, let audioFormat else { return }
+        let frameCount = AVAudioFrameCount(sampleRate)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: audioFormat, frameCapacity: frameCount),
+              let data = buffer.floatChannelData?[0] else { return }
+        buffer.frameLength = frameCount
+        for i in 0..<Int(frameCount) {
+            data[i] = (i % 2 == 0) ? keepAliveSampleAmplitude : -keepAliveSampleAmplitude
+        }
+        keepAliveBuffer = buffer
+    }
+
+    private func startKeepAlivePlayback() {
+        ensureEngineRunning()
+        guard engine.isRunning else { return }
+        makeKeepAlivePlayerIfNeeded()
+        makeKeepAliveBufferIfNeeded()
+        guard let player = keepAlivePlayer, let buffer = keepAliveBuffer else { return }
+        guard !player.isPlaying else { return }
+        player.scheduleBuffer(buffer, at: nil, options: .loops, completionHandler: nil)
+        player.play()
+    }
+
+    private func stopKeepAlivePlayback() {
+        keepAlivePlayer?.stop()
+    }
+
     // MARK: - Schedule
 
     private func scheduleBuffer(_ key: String) {
         guard isAudioAvailable else { return }
         ensurePrepared()
         guard !playerPool.isEmpty else { return }
+
+        // Do not re-activate the session on every cue — setCategory/setActive on
+        // the main thread is a documented hang risk, and the keep-alive stream
+        // already holds the session up for the whole workout. `ensureEngineRunning`
+        // re-activates only when the engine actually has to be restarted.
         ensureEngineRunning()
-        guard engine.isRunning else { return }
-        guard let buffer = cache[key] ?? cache["countdown_normal"] else { return }
+        guard engine.isRunning else {
+            debugLog("WatchSoundManager: engine not running, dropped cue \(key)")
+            return
+        }
+
+        // A running engine whose keep-alive stream has died means the session
+        // was recycled underneath us: cues would still be scheduled but come
+        // out silent. Checking `isPlaying` costs nothing and avoids touching
+        // the session API on every cue.
+        if runtimeSupportRefCount > 0, keepAlivePlayer?.isPlaying != true {
+            debugLog("WatchSoundManager: keep-alive died, restarting before cue \(key)")
+            startKeepAlivePlayback()
+        }
+
+        if cache[key] == nil {
+            // A key can be missing if baking ran before the bundle was ready.
+            prebakeAllSounds()
+        }
+        guard let buffer = cache[key] ?? cache["countdown_normal"] else {
+            debugLog("WatchSoundManager: no buffer for cue \(key)")
+            return
+        }
+
+        // The same cue twice within a few milliseconds is a duplicate timer
+        // tick, not a second event — playing both stacks two copies of the
+        // same whistle on top of each other.
+        let now = ProcessInfo.processInfo.systemUptime
+        if key == lastScheduledKey, now - lastScheduledAt < 0.05 { return }
+
         let player = playerPool[nextPlayerIndex % poolSize]
         nextPlayerIndex += 1
         player.stop()
-        player.scheduleBuffer(buffer)
+        player.scheduleBuffer(buffer, at: nil, options: .interrupts, completionHandler: nil)
         player.play()
+        lastScheduledAt = now
+        lastScheduledKey = key
+        debugLog("WatchSoundManager: scheduled cue \(key)")
+    }
+
+    private func debugLog(_ message: @autoclosure () -> String) {
+        #if DEBUG
+        // os_log rather than print(): print() never reaches the unified log,
+        // so cue scheduling could not be verified on a real device or simulator.
+        let text = message()
+        Logger(subsystem: "com.pacecoach.watch", category: "sound").info("\(text, privacy: .public)")
+        #endif
     }
 
     // MARK: - Sample loading
@@ -738,7 +984,11 @@ class WatchSoundManager {
     }
 
     private static func loadStoredVolume() -> Float {
-        let raw = UserDefaults.standard.object(forKey: "watch_sound_volume") as? Float ?? 1.0
-        return max(0, min(1, raw))
+        // UserDefaults hands back an NSNumber. Reading it as a Double keeps the
+        // value intact no matter whether it was written as a Float here or as a
+        // Double by a sync payload.
+        guard UserDefaults.standard.object(forKey: "watch_sound_volume") != nil else { return 1.0 }
+        let raw = UserDefaults.standard.double(forKey: "watch_sound_volume")
+        return max(0, min(1, Float(raw)))
     }
 }

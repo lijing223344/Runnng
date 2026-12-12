@@ -26,6 +26,11 @@ struct WatchPaceRunView: View {
     @State private var timer: Timer?
     @State private var workoutSession: HKWorkoutSession?
     @State private var workoutBuilder: HKLiveWorkoutBuilder?
+    /// Wall-clock deadline for the opening countdown. A plain 1 s repeating timer
+    /// drifts against real time whenever watchOS throttles or suspends the app,
+    /// so the countdown is driven off a deadline instead of a tick count.
+    @State private var countdownDeadline: TimeInterval = 0
+    @State private var hasCleanedUp = false
 
     private let haptic = WatchHapticManager.shared
     private let healthStore = HKHealthStore()
@@ -63,9 +68,10 @@ struct WatchPaceRunView: View {
             }
         }
         .onDisappear {
-            if isCompleted || !isPresented {
-                cleanup()
-            }
+            // Unconditional: if the view goes away while the binding has not
+            // flipped yet, a conditional cleanup left the timer and the audio
+            // engine running — the watch kept whistling with no screen on it.
+            cleanup()
         }
     }
 
@@ -220,9 +226,13 @@ struct WatchPaceRunView: View {
             return
         }
         hasInitialized = true
+        hasCleanedUp = false
         workoutEnded = false
         training = decoded
         countdownValue = max(1, decoded.countdownSeconds)
+        // Build the audio graph before the first cue is due so the opening tick
+        // is not held back by buffer synthesis.
+        WatchSoundManager.shared.beginTrainingRuntimeSupport()
         startCountdown()
         startWorkoutSession()
     }
@@ -230,21 +240,31 @@ struct WatchPaceRunView: View {
     private func startCountdown() {
         phase = .countdown
         timer?.invalidate()
+        countdownDeadline = ProcessInfo.processInfo.systemUptime + Double(countdownValue)
         haptic.playCountdownTick(count: countdownValue)
-        let countdownTimer = Timer(timeInterval: 1.0, repeats: true) { _ in
+        let countdownTimer = Timer(timeInterval: 0.1, repeats: true) { _ in
             guard !isPaused else { return }
-            if countdownValue > 1 {
-                countdownValue -= 1
-                haptic.playCountdownTick(count: countdownValue)
-            } else {
-                timer?.invalidate()
-                timer = nil
-                startRunning()
-            }
+            updateCountdown()
         }
         countdownTimer.tolerance = 0.05
         RunLoop.main.add(countdownTimer, forMode: .common)
         timer = countdownTimer
+    }
+
+    /// Derives the displayed count from the deadline, so a throttled or
+    /// suspended timer catches up instead of drifting behind real time.
+    private func updateCountdown() {
+        let remaining = countdownDeadline - ProcessInfo.processInfo.systemUptime
+        let next = max(0, Int(ceil(remaining)))
+        guard next != countdownValue else { return }
+        if next > 0 {
+            countdownValue = next
+            haptic.playCountdownTick(count: next)
+        } else {
+            timer?.invalidate()
+            timer = nil
+            startRunning()
+        }
     }
 
     private func startRunning(startTimer: Bool = true) {
@@ -263,7 +283,13 @@ struct WatchPaceRunView: View {
     }
 
     private func handleSceneDidBecomeActive() {
-        guard phase != .countdown, phase != .completed, !isPaused else { return }
+        guard !isCompleted else { return }
+        if phase == .countdown {
+            guard !isPaused else { return }
+            updateCountdown()
+            return
+        }
+        guard !isPaused else { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard lastTickUptime > 0 else {
             lastTickUptime = now
@@ -271,7 +297,16 @@ struct WatchPaceRunView: View {
         }
         let elapsed = max(0, now - lastTickUptime)
         lastTickUptime = now
-        tick(elapsed: elapsed)
+        // A large gap means several phases were crossed while the screen was
+        // off. Collapse the skipped cues to the final one so the sound matches
+        // the phase the UI is about to render.
+        if elapsed > trainingTickInterval * 3 {
+            haptic.beginDeferringCues()
+            tick(elapsed: elapsed)
+            haptic.endDeferringCues()
+        } else {
+            tick(elapsed: elapsed)
+        }
     }
 
     private func startTrainingTimer() {
@@ -298,7 +333,12 @@ struct WatchPaceRunView: View {
         var transitions = 0
 
         while remainingElapsed > epsilon {
-            guard let group = currentGroup else { return }
+            guard let group = currentGroup else {
+                // No group left to run — finish instead of spinning the timer
+                // against a frozen screen.
+                completeTraining()
+                return
+            }
             transitions += 1
             if transitions > maxStateTransitionsPerTick {
                 completeTraining(sound: group.endSound)
@@ -389,6 +429,10 @@ struct WatchPaceRunView: View {
             haptic.playResume()
             workoutSession?.resume()
             lastTickUptime = ProcessInfo.processInfo.systemUptime
+            // Re-anchor the countdown so pausing does not eat into it.
+            if phase == .countdown {
+                countdownDeadline = ProcessInfo.processInfo.systemUptime + Double(countdownValue)
+            }
         }
     }
 
@@ -408,9 +452,12 @@ struct WatchPaceRunView: View {
     }
 
     private func cleanup() {
+        guard !hasCleanedUp else { return }
+        hasCleanedUp = true
         timer?.invalidate()
         timer = nil
         endWorkoutSession()
+        WatchSoundManager.shared.endTrainingRuntimeSupport()
     }
 
     // MARK: - Workout Session
