@@ -3,84 +3,6 @@ import AudioToolbox
 import Combine
 import UIKit
 
-// MARK: - SoundType
-enum SoundType: String, CaseIterable, Identifiable {
-    case whistleShort    // single long referee whistle
-    case whistleDouble   // two short sharp whistle blasts
-    case whistleTriple   // three short whistle blasts
-    case airHorn         // stadium air horn
-    case buzzer          // gym/stadium buzzer
-    case whistleStandard // professional start whistle (same timbre as built-in 3-2-1 GO cue)
-    case whistleQixinlu  // crisp short whistle; legacy raw value kept for saved plans
-    case splitTick       // two short high blips: segment reached
-    case startTriad      // rising three tones: go
-    case restBell        // low soft bell: rest begins
-    case finishArpeggio  // rising arpeggio with a long tail: session complete
-
-    /// Cues invented for the timing console — the whistle family stays as
-    /// the field default, these carry the split / rest / finish moments.
-    static var synthesizedCases: [SoundType] {
-        [.startTriad, .splitTick, .restBell, .finishArpeggio]
-    }
-
-    static var timingCases: [SoundType] { synthesizedCases }
-
-    static var fieldCases: [SoundType] {
-        [.whistleShort, .whistleStandard, .whistleQixinlu, .whistleDouble, .whistleTriple, .airHorn, .buzzer]
-    }
-
-    /// Display order: the cues the console sets by default come first.
-    static var paletteOrder: [SoundType] { timingCases + fieldCases }
-
-    var id: String { rawValue }
-
-    var displayNameKey: String {
-        switch self {
-        case .whistleShort:  return "sound_whistle_short"
-        case .whistleDouble: return "sound_whistle_double"
-        case .whistleTriple: return "sound_whistle_triple"
-        case .airHorn:       return "sound_air_horn"
-        case .buzzer:        return "sound_buzzer"
-        case .whistleStandard: return "sound_whistle_standard"
-        case .whistleQixinlu: return "sound_whistle_crisp_short"
-        case .splitTick:      return "sound_split_tick"
-        case .startTriad:     return "sound_start_triad"
-        case .restBell:       return "sound_rest_bell"
-        case .finishArpeggio: return "sound_finish_arpeggio"
-        }
-    }
-
-    /// One line on when this cue belongs, shown under the name in the palette.
-    var roleHintKey: String {
-        switch self {
-        case .whistleShort:    return "sound_hint_whistle_short"
-        case .whistleDouble:   return "sound_hint_whistle_double"
-        case .whistleTriple:   return "sound_hint_whistle_triple"
-        case .whistleStandard: return "sound_hint_whistle_standard"
-        case .whistleQixinlu:  return "sound_hint_whistle_crisp_short"
-        case .airHorn:         return "sound_hint_air_horn"
-        case .buzzer:          return "sound_hint_buzzer"
-        case .splitTick:       return "sound_hint_split_tick"
-        case .startTriad:      return "sound_hint_start_triad"
-        case .restBell:        return "sound_hint_rest_bell"
-        case .finishArpeggio:  return "sound_hint_finish_arpeggio"
-        }
-    }
-
-    // Backward-compatible decoding: old values (beepShort, beepDouble, beepTriple) → whistleShort
-    init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        self = SoundType(rawValue: raw) ?? .whistleShort
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
-}
-
-extension SoundType: Codable {}
-
 // MARK: - SoundManager
 class SoundManager: ObservableObject {
     static let shared = SoundManager()
@@ -101,7 +23,6 @@ class SoundManager: ObservableObject {
     private let globalLoudnessDrive: Float = 1.20
     private let whistleExtraDrive: Float = 2.10
     private let whistleSelectableDriveBoost: Float = 1.45
-    private let whistleSegmentDriveBoost: Float = 1.35
     private let whistleSequenceDriveBoost: Float = 1.40
     private let keepAliveSampleAmplitude: Float = 0.00008
     private var keepAlivePlayer: AVAudioPlayerNode?
@@ -279,10 +200,6 @@ class SoundManager: ObservableObject {
         let fallbackWhistleStandard = makeWhistle(
             baseFreq: 3050, dur: 1.10, atk: 0.002, rel: 0.24,
             fmDepth: 520, fmRate: 26)
-        let fallbackWhistleSegmentShort = makeWhistle(
-            baseFreq: 3050, dur: 0.62, atk: 0.002, rel: 0.14,
-            fmDepth: 500, fmRate: 27,
-            driveMultiplier: whistleSegmentDriveBoost)
         let fallbackWhistleShort = makeWhistle(
             baseFreq: 3050, dur: 1.35, atk: 0.0025, rel: 0.28,
             fmDepth: 520, fmRate: 26,
@@ -317,13 +234,6 @@ class SoundManager: ObservableObject {
             driveMultiplier: whistleSelectableDriveBoost
         )
             ?? standardWhistle
-        cache["whistle_segment_short"] = loadWhistleSample(
-            candidates: ["whistle_segment_short", "whistle_medium_bright", "whistle_short_soft"],
-            target: 0.98,
-            driveMultiplier: whistleSegmentDriveBoost
-        )
-            ?? fallbackWhistleSegmentShort
-
         // ── Pre-warning ticks (3-2-1 before segment end) ────────
         cache["warn_3"] = makeBeep(freq: 660,    dur: 0.12, atk: 0.003, rel: 0.05)
         cache["warn_2"] = makeBeep(freq: 880,    dur: 0.12, atk: 0.003, rel: 0.05)
@@ -357,56 +267,12 @@ class SoundManager: ObservableObject {
         // ── 5. Gym buzzer ────────────────────────────────────────
         cache[SoundType.buzzer.rawValue] = makeBuzzer()
 
-        // ── 6. Split: two gate ticks, 2 kHz, 1.2 ms attack ──────
-        cache[SoundType.splitTick.rawValue] = makeCueSequence(
-            [
-                CueSegment(offset: 0, dur: 0.045, freq: 2000, oddHarmonics: true, atk: 0.0012, rel: 0.009),
-                CueSegment(offset: 0.045, dur: 0.045, freq: 2000, oddHarmonics: true, atk: 0.0012, rel: 0.009)
-            ],
-            totalDur: 0.12
-        )
-
-        // ── 7. Start: low set-tone, then one upward sweep ──────
-        cache[SoundType.startTriad.rawValue] = makeCueSequence(
-            [
-                CueSegment(offset: 0, dur: 0.060, freq: 196, oddHarmonics: true, atk: 0.002, rel: 0.018),
-                CueSegment(offset: 0.070, dur: 0.240, freq: 480, sweepTo: 1500, oddHarmonics: true, atk: 0.004, rel: 0.035)
-            ],
-            totalDur: 0.32
-        )
-
-        // ── 8. Rest: struck bell, inharmonic partials ───────────
-        cache[SoundType.restBell.rawValue] = makeCueSequence(
-            [
-                CueSegment(
-                    offset: 0, dur: 0.560,
-                    partials: [(196, 0.60), (466, 0.30), (734, 0.22), (1176, 0.16), (1560, 0.08)],
-                    decayTau: 0.160, atk: 0.004, rel: 0.040
-                )
-            ],
-            totalDur: 0.57
-        )
-
-        // ── 9. Finish: three descending hard beeps ─────────────
-        cache[SoundType.finishArpeggio.rawValue] = makeCueSequence(
-            [
-                CueSegment(offset: 0,     dur: 0.090, freq: 1400, oddHarmonics: true, atk: 0.0015, rel: 0.020),
-                CueSegment(offset: 0.115, dur: 0.090, freq: 1050, oddHarmonics: true, atk: 0.0015, rel: 0.020),
-                CueSegment(offset: 0.230, dur: 0.220, freq: 700,  oddHarmonics: true, atk: 0.0015, rel: 0.150)
-            ],
-            totalDur: 0.45
-        )
+        for type in SoundType.synthesizedCases {
+            cache[type.rawValue] = TrainingCueSynthesis.render(type, format: audioFormat)
+        }
     }
 
     // MARK: - Public API
-
-    func playRestCountdownCues(from previous: Double, to current: Double, lead: Int) {
-        let upper = min(Int(floor(previous)), max(1, lead))
-        let lower = max(0, Int(floor(current)))
-        for second in stride(from: upper, to: lower, by: -1) {
-            playCountdown(second)
-        }
-    }
 
     /// Play countdown tick.
     /// - whistleOnLast=false: all ticks use normal beep.
@@ -421,25 +287,12 @@ class SoundManager: ObservableObject {
     }
 
     func playPreWarning(secondsLeft: Int) {
-        scheduleBuffer("warn_\(secondsLeft)")
+        scheduleBuffer((1...3).contains(secondsLeft) ? "warn_\(secondsLeft)" : "countdown_normal")
+        vibrate()
     }
 
     func playSound(_ type: SoundType) {
         scheduleBuffer(type.rawValue)
-        vibrate()
-    }
-
-    func playStandardWhistle() {
-        scheduleBuffer(SoundType.whistleStandard.rawValue)
-        vibrate()
-    }
-
-    func playConfiguredRunStartSound() {
-        playSound(.whistleStandard)
-    }
-
-    func playSegmentShortWhistle() {
-        scheduleBuffer("whistle_segment_short")
         vibrate()
     }
 
@@ -1080,84 +933,6 @@ class SoundManager: ObservableObject {
         return buf
     }
 
-    // MARK: - Cue synthesis (timing console, not phone notifications)
-    //
-    // Field cues need three things a stock beep lacks: a piezo-thin attack so
-    // the tick cuts through wind and crowd, harmonics that read as an
-    // instrument rather than a melody, and a hard stop so the athlete cannot
-    // confuse two events. Bells stay inharmonic, sweeps stay one-directional.
-
-    private struct CueSegment {
-        var offset: Double
-        var dur: Double
-        var freq: Float = 0
-        var sweepTo: Float? = nil
-        var oddHarmonics: Bool = false
-        var partials: [(Float, Float)]? = nil   // (frequency, amplitude)
-        var decayTau: Double? = nil
-        var atk: Double = 0.002
-        var rel: Double = 0.008
-    }
-
-    private func makeCueSequence(_ segments: [CueSegment], totalDur: Double,
-                                 target: Float = 0.95) -> AVAudioPCMBuffer? {
-        let totalFrames = AVAudioFrameCount(sampleRate * totalDur)
-        guard let buf = AVAudioPCMBuffer(pcmFormat: audioFormat, frameCapacity: totalFrames),
-              let data = buf.floatChannelData?[0] else { return nil }
-        buf.frameLength = totalFrames
-        for i in 0..<Int(totalFrames) { data[i] = 0 }
-
-        for seg in segments {
-            let startF = Int(sampleRate * seg.offset)
-            let n = Int(sampleRate * seg.dur)
-            guard n > 0 else { continue }
-            let atkF = max(1, Int(sampleRate * seg.atk))
-            let relF = max(1, Int(sampleRate * seg.rel))
-            var phase: Float = 0
-
-            for i in 0..<n {
-                let g = startF + i
-                guard g < Int(totalFrames) else { break }
-                let t = Float(i) / Float(sampleRate)
-
-                var env: Float = 1
-                if i < atkF { env = Float(i) / Float(atkF) }
-                if let tau = seg.decayTau {
-                    env *= Float(exp(-Double(t) / tau))
-                } else if i >= n - relF {
-                    env *= Float(n - i) / Float(relF)
-                }
-
-                let s: Float
-                if let partials = seg.partials {
-                    var v: Float = 0
-                    for p in partials { v += sinf(2 * .pi * p.0 * t) * p.1 }
-                    s = v
-                } else {
-                    let f: Float
-                    if let sweepTo = seg.sweepTo {
-                        f = seg.freq + (sweepTo - seg.freq) * Float(i) / Float(n)
-                    } else {
-                        f = seg.freq
-                    }
-                    phase += 2 * .pi * f / Float(sampleRate)
-                    if seg.oddHarmonics {
-                        // Fundamental plus its third: a beeper tone, no chord,
-                        // and no high-order hash that reads as a cheap buzzer.
-                        s = (sinf(phase) + sinf(3 * phase) / 3) * 0.82
-                    } else {
-                        s = sinf(phase) + sinf(3 * phase) * 0.22 + sinf(5 * phase) * 0.10
-                    }
-                }
-                data[g] += s * env
-            }
-        }
-
-        // Cues stay clean: the level is raised by the player, not by tanh drive.
-        normalizeToTarget(data: data, frames: Int(totalFrames), target: target, drive: 1.0)
-        return buf
-    }
-
     // MARK: - Helpers
 
     /// Soft clipping via tanh — adds harmonic saturation, increases perceived loudness
@@ -1188,5 +963,29 @@ class SoundManager: ObservableObject {
         guard !isAudioDisabled else { return }
         guard vibrationEnabled else { return }
         AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+    }
+}
+
+/// Coalesce simultaneous lanes. A phase change takes precedence over
+/// countdown warnings, and a delayed tick never replays expired seconds.
+struct TrainingTickAudio {
+    private(set) var sounds = Set<SoundType>()
+    private(set) var warning: Int?
+
+    mutating func playSound(_ type: SoundType) {
+        sounds.insert(type)
+        warning = nil
+    }
+
+    mutating func playRestCountdownCues(from previous: Double, to current: Double, lead: Int) {
+        guard sounds.isEmpty, previous.isFinite, current.isFinite, current > 0,
+              current <= Double(lead), ceil(current) < ceil(previous) else { return }
+        let seconds = Int(ceil(current))
+        warning = min(warning ?? seconds, seconds)
+    }
+
+    func play(on sound: SoundManager) {
+        if let warning { sound.playPreWarning(secondsLeft: warning) }
+        for type in sounds.sorted(by: { $0.rawValue < $1.rawValue }) { sound.playSound(type) }
     }
 }

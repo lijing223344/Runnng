@@ -21,11 +21,10 @@ final class FieldTestScheduleTests: XCTestCase {
         XCTAssertEqual(planned[0].start, 56.7, accuracy: 1e-9)
     }
 
-    func testACallStartsAtItsCueWhenItWouldOtherwiseRunLate() {
-        // A five-second rest leaves 3.1 s, and this call needs most of it.
+    func testOversizeCallDoesNotMaskTheNextBeep() {
         let call = FieldTestCue.speech(.level("15"), from: 50.4, until: 53.5)
         let planned = FieldTestSchedule.plan([call], from: 50) { _ in 4.0 }
-        XCTAssertEqual(planned[0].start, 50.4, accuracy: 1e-9)
+        XCTAssertTrue(planned.isEmpty)
     }
 
     func testResumingInsideACallWindowStillEndsItByTheDeadlineAndSkipsPassedCalls() {
@@ -36,11 +35,10 @@ final class FieldTestScheduleTests: XCTestCase {
         XCTAssertEqual(planned[0].start, 104, accuracy: 1e-9)
     }
 
-    func testACallThatWouldRunPastItsDeadlineStartsAsEarlyAsAllowed() {
-        // Resuming 0.5 s before the deadline: the call goes out now rather than never.
+    func testResumeSkipsCallThatNoLongerFits() {
         let call = FieldTestCue.speech(.speed(15), from: 100, until: 106)
         let planned = FieldTestSchedule.plan([call], from: 105.5) { _ in 2 }
-        XCTAssertEqual(planned[0].start, 105.5, accuracy: 1e-9)
+        XCTAssertTrue(planned.isEmpty)
     }
 
     func testEveryToneMapsToOneBufferKind() {
@@ -79,9 +77,9 @@ final class FieldTestScheduleTests: XCTestCase {
         }
         let buffers = FieldTestTones.make(format: format, family: .intermittentFitness)
         // One long note for the start and for every line; the other tests keep their short beeps.
-        XCTAssertEqual(FieldTestTone.beep.notes(for: .intermittentFitness).first?.0, 571)
+        XCTAssertEqual(FieldTestTone.beep.notes(for: .intermittentFitness).first?.0, 571.7)
         XCTAssertEqual(FieldTestTone.beep.notes(for: .intermittentFitness).first?.1 ?? 0, 0.61, accuracy: 0.001)
-        XCTAssertEqual(FieldTestTone.levelStart.notes(for: .intermittentFitness).first?.0, 571)
+        XCTAssertEqual(FieldTestTone.levelStart.notes(for: .intermittentFitness).first?.0, 571.7)
         XCTAssertEqual(FieldTestTone.levelStart.notes(for: .intermittentFitness).count, 1)
         XCTAssertNotNil(FieldTestTone.stageEnd.chord(for: .intermittentFitness))
         XCTAssertNil(FieldTestTone.stageEnd.chord(for: .yoyo))

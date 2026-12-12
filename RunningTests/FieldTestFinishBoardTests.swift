@@ -193,7 +193,7 @@ final class FieldTestFinishBoardTests: XCTestCase {
     // MARK: 30-15 IFT
 
     // 28 m: the first stage's line beeps as its recording has them, 7.40, 13.57,
-    // 20.93 and 27.13 s in, its end sound at 30.20; the second stage runs from
+    // 20.93 and 27.13 s in, its end sound at 30.173; the second stage runs from
     // 45 s and beeps at 51.97, 58.83, 64.70 and 71.63.
 
     func testThreeMissedZonesInARowEndTheAthleteWithThePreviousStage() {

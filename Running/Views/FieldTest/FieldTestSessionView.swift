@@ -23,7 +23,7 @@ struct FieldTestSessionView: View {
         let language = LocalizationManager.shared.locale.language.languageCode?.identifier ?? "en"
         _audio = StateObject(wrappedValue: FieldTestAudioController(
             test: .of(launch.kind), language: language, timeScale: scale,
-            speaks: launch.speaks, sound: .shared
+            speaks: launch.speaks, classicYoYo: launch.classicYoYo, sound: .shared
         ))
     }
 
@@ -204,26 +204,31 @@ struct FieldTestLiveView: View {
         GeometryReader { proxy in
             let wide = DSLayout.isWide(proxy.size.width)
             VStack(spacing: 0) {
-                ScrollView(showsIndicators: false) {
-                    Group {
-                        if wide {
-                            // Both panes start at the same line; the timer is read from further away.
-                            DSTrainingSplit(width: proxy.size.width) {
-                                hero(wide: true).frame(maxWidth: .infinity, alignment: .leading)
-                            } trailing: {
-                                athletesSection(wide: true)
-                            }
-                        } else {
+                Group {
+                    if wide && proxy.size.height > proxy.size.width && proxy.size.height >= 900 {
+                        // Keep the whole course visible while the coach scrolls a large squad.
+                        VStack(spacing: DS.Space.lg) {
+                            hero(wide: true)
+                            ScrollView(showsIndicators: false) { athletesSection(wide: true) }
+                        }
+                    } else if wide {
+                        HStack(alignment: .top, spacing: DS.Space.lg) {
+                            ScrollView(showsIndicators: false) { hero(wide: true) }
+                                .frame(width: min(proxy.size.width * 0.52, 600))
+                            ScrollView(showsIndicators: false) { athletesSection(wide: true) }
+                        }
+                    } else {
+                        ScrollView(showsIndicators: false) {
                             VStack(spacing: DS.Space.lg) {
                                 hero(wide: false)
                                 athletesSection(wide: false)
                             }
                         }
                     }
-                    .padding(.horizontal, DS.Space.page)
-                    .padding(.top, DS.Space.sm)
-                    .padding(.bottom, DS.Space.md)
                 }
+                .padding(.horizontal, DS.Space.page)
+                .padding(.top, DS.Space.sm)
+                .padding(.bottom, DS.Space.md)
                 controls
             }
         }
@@ -260,22 +265,48 @@ struct FieldTestLiveView: View {
 
             HStack(alignment: .center, spacing: DS.Space.lg) {
                 VStack(alignment: .leading, spacing: DS.Space.xs) {
-                    Text(readout.stageLabel)
-                        .font(.system(size: wide ? 112 : 60, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(DS.Colors.textPrimary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.5)
-                        .accessibilityIdentifier("field_test_live_stage")
-                    Text(caption(readout))
+                    if kind.family == .yoyo {
+                        Text("field_test_lap".localized(with: progress.segmentIndex + 1))
+                            .font(.system(size: wide ? 78 : 46, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.45)
+                            .accessibilityIdentifier("field_test_live_lap")
+                        HStack(spacing: 4) {
+                            Text("field_test_level_label".localized)
+                            Text(readout.stageLabel).accessibilityIdentifier("field_test_live_stage")
+                            Text("·")
+                            Text(caption(readout))
+                        }
                         .font(.system(size: wide ? 17 : 13, weight: .medium))
                         .foregroundStyle(DS.Colors.textSecondary)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.8)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(kind.family == .intermittentFitness ? FieldTestLook.speed(readout.speedKmh) : readout.stageLabel)
+                                .font(.system(size: wide ? 92 : 56, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.5)
+                                .accessibilityIdentifier("field_test_live_stage")
+                            if kind.family == .intermittentFitness {
+                                Text("km/h").font(DS.Typo.meta).foregroundStyle(FieldTestLook.ink)
+                            }
+                        }
+                        Text(caption(readout))
+                            .font(.system(size: wide ? 17 : 13, weight: .medium))
+                            .foregroundStyle(DS.Colors.textSecondary)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.8)
+                    }
                 }
                 Spacer(minLength: DS.Space.md)
                 ring(readout, side: wide ? 168 : 96)
             }
+
+            FieldCourseDiagram(test: audio.test, progress: progress, expanded: wide)
+                .accessibilityIdentifier("field_test_course_live")
 
             if audio.isAudible == false, AppRuntimeConfiguration.shouldDisableAudio() == false {
                 Text("field_test_live_no_audio".localized)
@@ -341,7 +372,11 @@ struct FieldTestLiveView: View {
         let stage = readout.stage.map { "field_test_live_stage".localized(with: $0.index + 1, $0.count) }
         switch kind.family {
         case .yoyo:
-            var parts = [speed, shuttle ?? ""]
+            var parts = [speed]
+            if progress.phase == .running {
+                let returning = FieldTestCourse.location(in: audio.test, at: progress).heading < 0
+                parts.append((returning ? "field_test_in" : "field_test_out").localized)
+            }
             if progress.phase == .resting {
                 parts.append("field_test_live_rest".localized(with: Int(audio.test.segments[min(progress.segmentIndex, audio.test.segments.count - 1)].rest)))
             }
@@ -349,10 +384,14 @@ struct FieldTestLiveView: View {
         case .intermittentFitness:
             if progress.phase == .resting {
                 let next = FieldTestLook.speed(readout.speedKmh + 0.5)
-                return speed + " · " + "field_test_live_resting_ift".localized + " · " + "field_test_live_next_speed".localized(with: next)
+                let line = audio.test.segments[progress.segmentIndex + 1].stage.startLine?.rawValue ?? ""
+                return "field_test_rest_position".localized(with: line) + " · " + next + " km/h"
             }
-            return speed + " · " + (stage ?? "") + " · "
-                + "field_test_live_stage_seconds".localized(with: Int(readout.elapsedInRun ?? 0))
+            let course = FieldTestCourse.location(in: audio.test, at: progress)
+            let line = course.target == 0 ? "A" : (course.target == 1 ? "C" : "B")
+            let label = readout.waitsFor == .stageEnd ? "field_test_live_to_stage_end".localized
+                : "field_test_line_target".localized(with: line)
+            return [stage, progress.phase == .running ? label : nil].compactMap { $0 }.joined(separator: " · ")
         case .shuttleBeep:
             return speed + " · " + (stage ?? "") + " · " + (shuttle ?? "")
         }
@@ -396,7 +435,7 @@ struct FieldTestLiveView: View {
             // thumb headed for someone else.
             LazyVGrid(columns: columns, spacing: DS.Space.sm) {
                 ForEach(tiles, id: \.athlete.id) { tile in
-                    self.tile(tile)
+                    self.tile(tile, wide: wide)
                 }
             }
         }
@@ -426,7 +465,7 @@ struct FieldTestLiveView: View {
         .accessibilityIdentifier("field_test_live_undo")
     }
 
-    private func tile(_ state: TileState) -> some View {
+    private func tile(_ state: TileState, wide: Bool) -> some View {
         let athlete = state.athlete
         let isDone = state.isDone
         let warned = state.warnings > 0
@@ -461,7 +500,7 @@ struct FieldTestLiveView: View {
         }
         .padding(.horizontal, DS.Space.md)
         .padding(.vertical, DS.Space.sm + 2)
-        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: wide ? 80 : 56, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                 .fill(!warned && !isDone ? DS.Colors.field : DS.Colors.cardHover)

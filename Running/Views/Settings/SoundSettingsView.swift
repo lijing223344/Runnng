@@ -108,6 +108,14 @@ struct SoundSettingsView: View {
                 paletteCaption("sound_group_timing")
                 SoundPaletteList(sounds: SoundType.timingCases)
 
+                paletteCaption("sound_group_track")
+                    .padding(.top, DS.Space.sm)
+                SoundPaletteList(sounds: SoundType.trackCases)
+
+                paletteCaption("sound_group_wood")
+                    .padding(.top, DS.Space.sm)
+                SoundPaletteList(sounds: SoundType.woodCases)
+
                 paletteCaption("sound_group_field")
                     .padding(.top, DS.Space.sm)
                 SoundPaletteList(sounds: SoundType.fieldCases)

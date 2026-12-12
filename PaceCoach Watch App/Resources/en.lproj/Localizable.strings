@@ -249,3 +249,15 @@
 "watch_type" = "Workout";
 "watch_repeat_count" = "Repetitions";
 "watch_segment_count" = "Segments";
+"sound_track_start" = "Start · Long pulse";
+"sound_track_split" = "Split · Gate";
+"sound_track_rest" = "Rest · Paired pulse";
+"sound_track_finish" = "Finish · Final horn";
+"sound_wood_start" = "Start · Rising blocks";
+"sound_wood_split" = "Split · Click";
+"sound_wood_rest" = "Rest · Low block";
+"sound_wood_finish" = "Finish · Closing taps";
+"sound_start_triad" = "Start · Rising pair";
+"sound_split_tick" = "Split · Double tick";
+"sound_rest_bell" = "Rest · Bell";
+"sound_finish_arpeggio" = "Finish · Descending trio";

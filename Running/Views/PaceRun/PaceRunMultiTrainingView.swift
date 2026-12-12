@@ -246,7 +246,7 @@ struct PaceRunMultiTrainingView: View {
         case .countdown(let seconds):
             soundManager.playCountdown(seconds)
         case .start(let elapsed):
-            if elapsed < 1 { soundManager.playSound(training.groups.first?.startSound ?? .whistleStandard) }
+            if elapsed < 1 { soundManager.playSound(training.groups.first?.startSound ?? .startTriad) }
             updateAllGroups(elapsed: elapsed)
         case .training(let elapsed):
             updateAllGroups(elapsed: elapsed)
@@ -256,7 +256,7 @@ struct PaceRunMultiTrainingView: View {
     private func updateAllGroups(elapsed: TimeInterval) {
         guard !isGlobalPaused else { return }
         // A delayed callback can cross several phases. Skip their expired audio cues.
-        let cues = elapsed < 1 ? soundManager : nil
+        var cues: TrainingTickAudio? = elapsed < 1 ? TrainingTickAudio() : nil
         let epsilon = 0.000_001
         for index in training.groups.indices {
             guard !groupStates[index].isCompleted && !groupStates[index].isPaused else { continue }
@@ -356,6 +356,7 @@ struct PaceRunMultiTrainingView: View {
                 }
             }
         }
+        cues?.play(on: soundManager)
         if let state = liveActivityState() {
             TrainingLiveActivityManager.shared.update(state)
         }

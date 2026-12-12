@@ -34,11 +34,11 @@ final class FieldTestAudioAccuracyTests: XCTestCase {
         assertClose(Array(toneTimes(.yoyoIE1).prefix(6)), [0, 9, 18, 23, 32, 41], accuracy: 0.002)
         assertClose(Array(toneTimes(.yoyoIE2).prefix(6)), [0, 6.261, 12.522, 17.522, 23.783, 30.043], accuracy: 0.002)
         // 28 m, 8 km/h start: the first stage's four line beeps and its end sound, then stage two.
-        assertClose(Array(toneTimes(.ift28m).prefix(11)), [0, 7.40, 13.57, 20.93, 27.13, 30.20, 45, 51.97, 58.83, 64.70, 71.63], accuracy: 0.002)
+        assertClose(Array(toneTimes(.ift28m).prefix(11)), [0, 7.40, 13.567, 20.933, 27.133, 30.173, 45, 51.966, 58.833, 64.70, 71.633], accuracy: 0.002)
         // 40 m: the first stage as recorded, and the next one 44.60 s after it.
-        assertClose(Array(toneTimes(.ift40m).prefix(8)), [0, 9.60, 18.72, 28.60, 30.58, 44.60, 54.28, 62.96], accuracy: 0.002)
+        assertClose(Array(toneTimes(.ift40m).prefix(8)), [0, 9.60, 18.72, 28.60, 30.56, 44.60, 54.28, 62.96], accuracy: 0.002)
         // From 10 km/h: the same recordings from their fifth stage.
-        assertClose(Array(toneTimes(.ift28m10).prefix(6)), [0, 5.97, 12.07, 17.03, 23.10, 28.17], accuracy: 0.002)
+        assertClose(Array(toneTimes(.ift28m10).prefix(6)), [0, 5.967, 12.067, 17.033, 23.10, 28.167], accuracy: 0.002)
         assertClose(Array(toneTimes(.ift40m10).prefix(4)), [0, 8.28, 16.00, 23.92], accuracy: 0.002)
         assertClose(Array(toneTimes(.srbt28m).prefix(7)), [0, 10.78, 21.56, 32.34, 43.12, 53.9, 64.68], accuracy: 0.002)
         assertClose(Array(toneTimes(.srbt287m).prefix(4)), [0, 11.032, 22.064, 33.096], accuracy: 0.002)
@@ -63,6 +63,7 @@ final class FieldTestAudioAccuracyTests: XCTestCase {
                 case .intro: return 3.7
                 case .level: return 1.7
                 case .speed: return 2.85
+                case .line: return 2.8
                 case .quickSpeed: return 1.4
                 case .finished: return 1.4
                 }
@@ -85,7 +86,7 @@ final class FieldTestAudioAccuracyTests: XCTestCase {
     }
 
     /// The 30-15 from 10 km/h is the same recording as from 8, cut to its stages:
-    /// the same beeps stage for stage, ending at the same speed, with 30 stages.
+    /// the same beeps stage for stage, ending at the same speed, with 31 stages.
     func testTheThirtyFifteenFromTenIsTheEightRecordingCutToItsStages() {
         let eight = FieldTestProtocol.of(.ift28m)
         let ten = FieldTestProtocol.of(.ift28m10)
@@ -94,8 +95,8 @@ final class FieldTestAudioAccuracyTests: XCTestCase {
         XCTAssertEqual(FieldTestKind.ift40m10.iftCourtLength, 40)
         XCTAssertEqual(eight.stages.map(\.speedKmh).prefix(4), [8.0, 8.5, 9.0, 9.5])
         XCTAssertEqual(ten.stages.first?.speedKmh, 10.0)
-        XCTAssertEqual(eight.stages.count, 34)
-        XCTAssertEqual(ten.stages.count, 30)
+        XCTAssertEqual(eight.stages.count, 35)
+        XCTAssertEqual(ten.stages.count, 31)
         XCTAssertEqual(eight.stages.last?.speedKmh, ten.stages.last?.speedKmh)
         XCTAssertEqual(FieldTestIFTTable.startSpeed(7), 8)
         XCTAssertEqual(FieldTestIFTTable.startSpeed(11), 10)
@@ -275,7 +276,9 @@ final class FieldTestAudioAccuracyTests: XCTestCase {
                 XCTAssertLessThan(abs(mean / Double(frames)), 0.02, label)
                 // On pitch: the note's own frequency carries more than any near neighbour.
                 let pitch = try XCTUnwrap(tone.chord(for: family)?.frequencies.first ?? tone.notes(for: family).first?.frequency, label)
-                let steady = Int(format.sampleRate * 0.01)..<(frames - Int(format.sampleRate * 0.04))
+                // The next note of a two-note cue is itself a near neighbour.
+                let first = tone.notes(for: family).first?.duration ?? Double(frames) / format.sampleRate
+                let steady = Int(format.sampleRate * 0.01)..<Int(format.sampleRate * (first - 0.04))
                 let own = energy(data, frames, at: pitch, in: steady)
                 XCTAssertGreaterThan(own, 10 * energy(data, frames, at: pitch * 1.12, in: steady), label)
                 XCTAssertGreaterThan(own, 10 * energy(data, frames, at: pitch * 0.9, in: steady), label)

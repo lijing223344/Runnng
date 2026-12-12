@@ -189,11 +189,11 @@ final class FieldTestReportTests: XCTestCase {
 
     func testAnIntermittentReadoutCountsToTheNextZoneThenTheStageEnd() {
         // 28 m: the first stage's beeps as its recording has them, 7.40, 13.57, 20.93 and
-        // 27.13 s in; the end sound at 30.20; the next stage at 45.
+        // 27.13 s in; the end sound at 30.173; the next stage at 45.
         let ift = FieldTestProtocol.of(.ift28m)
         var readout = FieldTestReadout.make(test: ift, progress: ift.progress(at: 7.0))
         XCTAssertEqual(readout.stageLabel, "1")
-        XCTAssertEqual(readout.stage?.count, 34)
+        XCTAssertEqual(readout.stage?.count, 35)
         XCTAssertNil(readout.shuttle)
         XCTAssertEqual(readout.elapsedInRun, 7.0)
         XCTAssertEqual(readout.waitsFor, .lineBeep)
@@ -202,16 +202,16 @@ final class FieldTestReportTests: XCTestCase {
 
         // Between two beeps the ring spans just those two.
         readout = FieldTestReadout.make(test: ift, progress: ift.progress(at: 10.0))
-        XCTAssertEqual(readout.remaining, 3.57, accuracy: 1e-9)
-        XCTAssertEqual(readout.total, 6.17, accuracy: 1e-9)
+        XCTAssertEqual(readout.remaining, 3.567, accuracy: 1e-9)
+        XCTAssertEqual(readout.total, 6.167, accuracy: 1e-9)
 
         readout = FieldTestReadout.make(test: ift, progress: ift.progress(at: 28.0))
         XCTAssertEqual(readout.waitsFor, .stageEnd)
-        XCTAssertEqual(readout.remaining, 2.2, accuracy: 1e-9)
+        XCTAssertEqual(readout.remaining, 2.173, accuracy: 1e-9)
 
         readout = FieldTestReadout.make(test: ift, progress: ift.progress(at: 40.0))
         XCTAssertEqual(readout.waitsFor, .nextStart)
-        XCTAssertEqual(readout.total, 14.8, accuracy: 1e-9)
+        XCTAssertEqual(readout.total, 14.827, accuracy: 1e-9)
     }
 
     func testABeepTestReadoutCountsDownTheShuttle() {

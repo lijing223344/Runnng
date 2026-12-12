@@ -27,20 +27,31 @@ struct SoundPaletteList: View {
         let isSelected = selection?.wrappedValue == type
 
         return HStack(spacing: DS.Space.md) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(type.displayNameKey.localized)
-                    .font(.system(size: 14, weight: isSelected ? .medium : .regular))
-                    .foregroundStyle(isSelected ? DS.Colors.textPrimary : DS.Colors.textSecondary)
-
-                if showsHints {
-                    Text(type.roleHintKey.localized)
-                        .font(.system(size: 11))
-                        .foregroundStyle(DS.Colors.textTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
+            Button {
+                if let selection {
+                    selection.wrappedValue = type
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 }
-            }
+                SoundManager.shared.playSound(type)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(type.displayNameKey.localized)
+                        .font(.system(size: 14, weight: isSelected ? .medium : .regular))
+                        .foregroundStyle(isSelected ? DS.Colors.textPrimary : DS.Colors.textSecondary)
 
-            Spacer(minLength: DS.Space.sm)
+                    if showsHints {
+                        Text(type.roleHintKey.localized)
+                            .font(.system(size: 11))
+                            .foregroundStyle(DS.Colors.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .accessibilityIdentifier("sound_palette_row_\(type.rawValue)")
 
             Button {
                 SoundManager.shared.playSound(type)
@@ -48,10 +59,11 @@ struct SoundPaletteList: View {
                 Image(systemName: "speaker.wave.2")
                     .font(.system(size: 13))
                     .foregroundStyle(DS.Colors.textTertiary)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("sound_preview_a11y".localized)
+            .accessibilityLabel("sound_preview_a11y".localized + " " + type.displayNameKey.localized)
+            .accessibilityIdentifier("sound_preview_\(type.rawValue)")
 
             if let selection {
                 Image(systemName: "checkmark")
@@ -60,17 +72,7 @@ struct SoundPaletteList: View {
                     .frame(width: 14)
             }
         }
-        .padding(.vertical, DS.Space.sm)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            guard let selection else { return }
-            selection.wrappedValue = type
-            SoundManager.shared.playSound(type)
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityIdentifier("sound_palette_row_\(type.rawValue)")
+        .padding(.vertical, DS.Space.xxs)
     }
 }
 
@@ -129,6 +131,8 @@ struct SoundCuePickerScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.Space.xl) {
                     group("sound_group_timing", SoundType.timingCases)
+                    group("sound_group_track", SoundType.trackCases)
+                    group("sound_group_wood", SoundType.woodCases)
                     group("sound_group_field", SoundType.fieldCases)
                 }
                 .padding(.horizontal, DS.Space.page)

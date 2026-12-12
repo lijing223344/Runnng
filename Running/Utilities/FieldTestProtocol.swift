@@ -66,6 +66,9 @@ nonisolated struct FieldTestStage: Hashable, Sendable {
     var shuttles: Int
     /// Distance covered once every shuttle of this stage is done.
     var cumulativeDistance: Double
+    var startLine: FieldTestIFTTable.Line?
+    var lineTimes: [TimeInterval] = []
+    var courseOrigin = 0
 }
 
 nonisolated struct FieldTestSegment: Hashable, Sendable {
@@ -88,7 +91,7 @@ nonisolated struct FieldTestSegment: Hashable, Sendable {
 
 nonisolated struct FieldTestCue: Hashable, Sendable {
     nonisolated enum Kind: Hashable, Sendable {
-        case beep, levelStart, stageEnd, finished
+        case beep, levelStart, shuttleStart, stageEnd, finished
         case countdown(Int)
         case speech(Speech)
 
@@ -96,6 +99,7 @@ nonisolated struct FieldTestCue: Hashable, Sendable {
             case intro, level(String), speed(Double), finished
             /// The speed in a word or two, for a level whose first shuttle is too short for the phrase.
             case quickSpeed(Double)
+            case line(FieldTestIFTTable.Line)
         }
     }
     /// Earliest moment the cue may play (negative = during the lead-in).
@@ -192,7 +196,7 @@ nonisolated struct FieldTestProtocol: Hashable, Sendable {
         leadIn = lead
     }
 
-    /// Official speed levels: label, km/h, shuttles at that speed (theyoyotest.com).
+    /// Speed levels, km/h and shuttles. Half levels advance by 0.25 km/h.
     private static func yoyoTable(_ kind: FieldTestKind) -> [(String, Double, Int)] {
         switch kind {
         case .yoyoIR1: return [("5", 10.0, 1), ("9", 12.0, 1), ("11", 13.0, 2), ("12", 13.5, 3), ("13", 14.0, 4),
@@ -223,10 +227,6 @@ nonisolated struct FieldTestProtocol: Hashable, Sendable {
         }
     }
 
-    /// Shuttle length, time allowed per turn and the minimum stage time that
-    /// reproduces the reference recordings. They differ per version: the two
-    /// 28 m courts run 68 s stages (13 km/h holds eight shuttles, 67.6 s) and
-    /// the 20 m court 66 s (its longest stage is 65.9 s at 19.5 km/h).
     private static func buildYoYo(table: [(String, Double, Int)], rest: TimeInterval, leadIn: TimeInterval)
         -> ([FieldTestStage], [FieldTestSegment], [FieldTestCue]) {
         var stages: [FieldTestStage] = [], segments: [FieldTestSegment] = [], cues: [FieldTestCue] = []
@@ -243,9 +243,9 @@ nonisolated struct FieldTestProtocol: Hashable, Sendable {
                     stage: stage, stageIndex: si, shuttleIndex: k, startTime: t,
                     duration: 144 / speed, rest: after, distance: 40, turnOffset: 72 / speed,
                     cumulativeDistance: distance - Double(shuttles - k) * 40))
-                cues.append(.tone(k == 1 ? .levelStart : .beep, at: t))
+                cues.append(.tone(k == 1 ? .levelStart : .shuttleStart, at: t))
                 cues.append(.tone(.beep, at: t + 72 / speed))
-                cues.append(.tone(.beep, at: t + 144 / speed))
+                cues.append(.tone(.stageEnd, at: t + 144 / speed))
                 if k == 1 {
                     // The level is called during the rest before it starts; with a
                     // 5 s rest the call has to fit between the beep and the tone.
@@ -272,8 +272,11 @@ nonisolated struct FieldTestProtocol: Hashable, Sendable {
             let speed = stage.speed
             let runDistance = speed / 3.6 * 30
             let isLast = n == official.count - 1
+            let next = isLast ? nil : official[n + 1]
             distance += runDistance
-            let entry = FieldTestStage(label: speedLabel(speed), speedKmh: speed, shuttles: 1, cumulativeDistance: distance)
+            let entry = FieldTestStage(label: speedLabel(speed), speedKmh: speed, shuttles: 1, cumulativeDistance: distance,
+                                       startLine: stage.line, lineTimes: stage.beeps,
+                                       courseOrigin: FieldTestCourse.origin(for: stage, after: stages.last, next: next?.line))
             stages.append(entry)
             segments.append(FieldTestSegment(
                 stage: entry, stageIndex: n, shuttleIndex: 1, startTime: t,
@@ -287,8 +290,9 @@ nonisolated struct FieldTestProtocol: Hashable, Sendable {
             if n == 0 { cues.append(.speech(.speed(speed), from: Self.firstCallFrom, until: Self.firstCallUntil)) }
             // The next speed is called once the end sound is over, while the athletes
             // walk on to the line they start from, and is done before the next start.
-            if let next = official.dropFirst(n + 1).first {
-                cues.append(.speech(.speed(next.speed), from: t + stage.end + 0.6, until: t + stage.cycle - 1.5))
+            if let next {
+                cues.append(.speech(.line(next.line), from: t + stage.end + 1.1, until: t + stage.end + 4.8))
+                cues.append(.speech(.speed(next.speed), from: t + stage.end + 5.2, until: t + stage.cycle - 1.5))
             }
             // A stage lasts as long as its recording does: the walk is the rest of it.
             t += isLast ? stage.end : stage.cycle
@@ -319,20 +323,18 @@ nonisolated struct FieldTestProtocol: Hashable, Sendable {
                     cumulativeDistance: distance - Double(count - j) * config.length))
                 cues.append(.tone(j == count ? .levelStart : .beep, at: t + Double(j) * shuttleTime))
             }
-            // The level tone and the first speed call open the test; afterwards a
-            // second of silence follows each level tone before the new speed.
             // The level tone and the first speed call open the test; afterwards the
             // new speed is called after a moment of silence, and is done before the
             // level's first shuttle ends. Where that shuttle is too short for the
             // phrase — 16 m at 20 km/h is under 3 s — the speed is said shortly.
             if si == 0 { cues.append(.tone(.levelStart, at: 0)) }
             let call: FieldTestCue.Kind.Speech = shuttleTime < 3.9 ? .quickSpeed(speed) : .speed(speed)
-            cues.append(.speech(si == 0 ? .speed(speed) : call, from: si == 0 ? Self.firstCallFrom : t + 0.7,
+            cues.append(.speech(si == 0 ? .speed(speed) : call, from: si == 0 ? Self.firstCallFrom : t + 0.85,
                                 until: si == 0 ? Self.firstCallUntil : t + shuttleTime - 0.2))
             t += Double(count) * shuttleTime
         }
-        // A second after the last beep: on top of it, the closing tone would only blur it.
-        addFinish(into: &cues, at: t + 1)
+        // The final level horn is doubled on the SRBT tracks.
+        addFinish(into: &cues, at: t + 0.715)
         return (stages, segments, sorted(cues))
     }
 
@@ -344,7 +346,7 @@ nonisolated struct FieldTestProtocol: Hashable, Sendable {
 
     private static func addFinish(into cues: inout [FieldTestCue], at time: TimeInterval) {
         cues.append(.tone(.finished, at: time))
-        cues.append(.speech(.finished, from: time + 0.6, until: time + 6))
+        cues.append(.speech(.finished, from: time + 0.85, until: time + 4))
     }
 
     private static func sorted(_ cues: [FieldTestCue]) -> [FieldTestCue] {

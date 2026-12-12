@@ -190,7 +190,7 @@ struct IntervalBatchTrainingView: View {
         case .countdown(let seconds):
             soundManager.playCountdown(seconds)
         case .start(let elapsed):
-            if elapsed < 1 { soundManager.playConfiguredRunStartSound() }
+            if elapsed < 1 { soundManager.playSound(session.plans.lazy.compactMap { $0.training.groups.first?.startSound }.first ?? .startTriad) }
             updateAllPlans(elapsed: elapsed)
         case .training(let elapsed):
             updateAllPlans(elapsed: elapsed)
@@ -200,7 +200,7 @@ struct IntervalBatchTrainingView: View {
     private func updateAllPlans(elapsed: TimeInterval) {
         guard !isGlobalPaused else { return }
         // A delayed callback can cross several phases. Skip their expired audio cues.
-        let cues = elapsed < 1 ? soundManager : nil
+        var cues: TrainingTickAudio? = elapsed < 1 ? TrainingTickAudio() : nil
         let epsilon = 0.000_001
 
         for planIndex in session.plans.indices {
@@ -247,7 +247,7 @@ struct IntervalBatchTrainingView: View {
                                     let nextRepIndex = max(0, planStates[planIndex].groupStates[groupIndex].currentRepetition - 1)
                                     planStates[planIndex].groupStates[groupIndex].remainingTime = max(0, group.runTimeForRep(nextRepIndex))
                                     planStates[planIndex].groupStates[groupIndex].isSetRest = false
-                                    cues?.playStandardWhistle()
+                                    cues?.playSound(group.startSound)
                                 }
                             } else {
                                 if planStates[planIndex].groupStates[groupIndex].currentSet < group.effectiveSetCount {
@@ -263,7 +263,7 @@ struct IntervalBatchTrainingView: View {
                                         planStates[planIndex].groupStates[groupIndex].phase = .running
                                         planStates[planIndex].groupStates[groupIndex].remainingTime = max(0, group.runTimeForRep(0))
                                         planStates[planIndex].groupStates[groupIndex].isSetRest = false
-                                        cues?.playStandardWhistle()
+                                        cues?.playSound(group.startSound)
                                     }
                                 } else {
                                     planStates[planIndex].groupStates[groupIndex].isCompleted = true
@@ -279,7 +279,7 @@ struct IntervalBatchTrainingView: View {
                                     planStates[planIndex].groupStates[groupIndex].phase = .running
                                     planStates[planIndex].groupStates[groupIndex].remainingTime = max(0, group.runTimeForRep(0))
                                     planStates[planIndex].groupStates[groupIndex].isSetRest = false
-                                    cues?.playStandardWhistle()
+                                    cues?.playSound(group.startSound)
                                 } else {
                                     planStates[planIndex].groupStates[groupIndex].isCompleted = true
                                     planStates[planIndex].groupStates[groupIndex].phase = .completed
@@ -291,7 +291,7 @@ struct IntervalBatchTrainingView: View {
                                     planStates[planIndex].groupStates[groupIndex].phase = .running
                                     let nextRepIndex = max(0, planStates[planIndex].groupStates[groupIndex].currentRepetition - 1)
                                     planStates[planIndex].groupStates[groupIndex].remainingTime = max(0, group.runTimeForRep(nextRepIndex))
-                                    cues?.playStandardWhistle()
+                                    cues?.playSound(group.startSound)
                                 } else {
                                     planStates[planIndex].groupStates[groupIndex].isCompleted = true
                                     planStates[planIndex].groupStates[groupIndex].phase = .completed
@@ -306,6 +306,7 @@ struct IntervalBatchTrainingView: View {
             }
         }
 
+        cues?.play(on: soundManager)
         if let state = liveActivityState() {
             TrainingLiveActivityManager.shared.update(state)
         }

@@ -30,8 +30,8 @@ extension FieldTestKind {
             let rest = Int(FieldTestProtocol.of(self).segments.first?.rest ?? 0)
             return "field_test_detail_yoyo".localized(with: rest, misses)
         case .intermittentFitness:
-            let court = self == .ift28m || self == .ift28m10 ? 28 : 40
-            return "field_test_detail_ift".localized(with: court, FieldTestLook.speed(FieldTestIFTTable.startSpeed(iftStartSpeed)), court / 2, misses)
+            let direction = (self == .ift28m10 ? "field_test_ift_start_b" : "field_test_ift_start_a").localized
+            return direction + " · " + "field_test_detail_ift".localized(with: misses)
         case .shuttleBeep:
             let length = FieldTestProtocol.of(self).segments.first?.distance ?? 20
             if beepTest.turnAllowance == 0 {

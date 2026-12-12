@@ -81,7 +81,18 @@ final class FieldTestProtocolTests: XCTestCase {
 
     func testYoYoTonesMarkTheStartTheTurnTheEndAndEachNewLevel() {
         let yoyo = FieldTestProtocol.of(.yoyoIR1)
-        // The three countdown ticks sit in front of everything else.
+        for kind in [FieldTestKind.yoyoIR1, .yoyoIR2, .yoyoIE1, .yoyoIE2] {
+            let test = FieldTestProtocol.of(kind)
+            let audible = tones(test).filter { $0.time >= 0 && $0.kind != .finished }
+            XCTAssertEqual(audible.count, test.segments.count * 3)
+            for (index, cue) in audible.enumerated() {
+                let pattern: [FieldTestTone] = [.levelStart, .beep, .stageEnd]
+                XCTAssertEqual(FieldTestTone.tone(for: cue), pattern[index % 3])
+            }
+        }
+        XCTAssertEqual(FieldTestTone.levelStart.notes(for: .yoyo).map { $0.frequency }, [400, 460])
+        XCTAssertEqual(FieldTestTone.beep.notes(for: .yoyo).map { $0.frequency }, [350])
+        XCTAssertEqual(FieldTestTone.stageEnd.notes(for: .yoyo).map { $0.frequency }, [460, 400])
         let tones = tones(yoyo).filter { $0.time >= 0 }
         XCTAssertEqual(tones[0].kind, .levelStart)
         expect(tones[0].time, 0)
@@ -126,7 +137,7 @@ final class FieldTestProtocolTests: XCTestCase {
 
     /// The 30-15 as its official recordings time it: the line beeps of the
     /// recording — not the half-court time — the end sound just past 30 s, and
-    /// the next stage 45 s after the last, to 24.5 km/h.
+    /// the next stage 45 s after the last, to the last speed on each court.
     func testIntermittentFitnessTestFollowsTheOfficialRecordings() {
         let cases: [(FieldTestKind, Double)] = [(.ift28m, 28), (.ift40m, 40)]
         for (kind, court) in cases {
@@ -138,8 +149,8 @@ final class FieldTestProtocolTests: XCTestCase {
             expect(test.segments[11].stage.speedKmh, 13.5)
             expect(test.segments[1].startTime, official[0].cycle)
             XCTAssertEqual(test.stages.count, official.count, "\(kind)")
-            XCTAssertEqual(test.stages.count, 34, "\(kind)")
-            XCTAssertEqual(test.stages.last?.speedKmh ?? 0, 24.5, "\(kind)")
+            XCTAssertEqual(test.stages.count, court == 28 ? 35 : 34, "\(kind)")
+            XCTAssertEqual(test.stages.last?.speedKmh ?? 0, court == 28 ? 25 : 24.5, "\(kind)")
 
             let firstStageTones = test.cues
                 .filter { FieldTestTone.tone(for: $0) != nil && $0.time >= 0 && $0.time <= official[0].end }

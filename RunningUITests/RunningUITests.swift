@@ -1167,7 +1167,7 @@ final class RunningUITests: XCTestCase {
         XCTAssertTrue(app.buttons["field_test_start_button"].waitForExistence(timeout: 10))
     }
 
-    func testThirtyFifteenIsFourProtocolsToPickFromAndTheOneFromTenRunsThirtyStages() throws {
+    func testThirtyFifteenUsesTheFull28MetreRecording() throws {
         let app = launchApp(additionalArguments: ["-ui_testing_seed_roster", "-ui_testing_open_field_tests"])
         let start = app.buttons["field_test_start_button"]
         XCTAssertTrue(waitUntil(timeout: 10) { start.exists && start.isEnabled })
@@ -1180,11 +1180,11 @@ final class RunningUITests: XCTestCase {
         app.buttons["field_test_variant_ift_28m"].tap()
         // The chosen protocol states its own start and steps before the start button is touched.
         XCTAssertTrue(waitUntil(timeout: 5) {
-            app.staticTexts["field_test_speeds"].label.contains("8 · 8.5 · 9 · 9.5 · … 24.5")
+            app.staticTexts["field_test_speeds"].label.contains("8 · 8.5 · 9 · 9.5 · … 25")
         })
         app.buttons["field_test_variant_ift_28m_10"].tap()
         XCTAssertTrue(waitUntil(timeout: 5) {
-            app.staticTexts["field_test_speeds"].label.contains("10 · 10.5 · 11 · 11.5 · … 24.5")
+            app.staticTexts["field_test_speeds"].label.contains("10 · 10.5 · 11 · 11.5 · … 25")
         }, app.staticTexts["field_test_speeds"].label)
         // Its rule is three zones in a row, on the board before the start.
         XCTAssertTrue(app.staticTexts["field_test_out_count"].label.contains("3 zones"))
@@ -1197,12 +1197,55 @@ final class RunningUITests: XCTestCase {
         XCTAssertTrue(waitUntil(timeout: 10) {
             app.staticTexts["field_test_live_rule"].label.contains("3 zones")
         })
-        // Started at 10, it runs the recording's thirty stages.
-        let stages = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Stage 1/30'")).firstMatch
-        XCTAssertTrue(waitUntil(timeout: 10) { stages.exists }, "started at 10 km/h it has 30 stages")
+        XCTAssertEqual(app.staticTexts["field_test_live_stage"].label, "10")
+        XCTAssertTrue(app.descendants(matching: .any)["field_test_course_live"].exists)
+        // The 28 m track includes the complete 25 km/h stage.
+        let stages = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Stage 1/31'")).firstMatch
+        XCTAssertTrue(waitUntil(timeout: 10) { stages.exists }, "started at 10 km/h it has 31 stages")
         app.buttons["field_test_live_stop"].tap()
         let drop = app.buttons["End without scoring the rest"]
         XCTAssertTrue(drop.waitForExistence(timeout: 5))
+    }
+
+    func testChineseFieldCourseFollowsTheSelectedTrack() throws {
+        for isIFT in [false, true] {
+            let app = launchApp(language: "zh-Hans", locale: "zh_CN", additionalArguments: [
+                "-ui_testing_seed_roster", "-ui_testing_open_field_tests", "-ui_testing_field_test_time_scale", "2"
+            ])
+            let start = app.buttons["field_test_start_button"]
+            XCTAssertTrue(start.waitForExistence(timeout: 10))
+            if isIFT {
+                app.buttons.matching(identifier: "field_test_family_picker").element(boundBy: 1).tap()
+                app.buttons["field_test_variant_ift_28m_10"].tap()
+            } else {
+                app.buttons["field_test_variant_yoyo_ie2"].tap()
+                app.buttons["去回程分音"].tap()
+            }
+            let setup = app.descendants(matching: .any)["field_test_course_setup"]
+            XCTAssertTrue(setup.exists)
+            XCTAssertTrue((setup.value as? String)?.contains(isIFT ? "14 m" : "2.5 m") == true)
+            let name = isIFT ? "IFT" : "YoYo"
+            captureReferenceScreenshot(name: name + "-setup")
+            start.tap()
+            let pause = app.buttons["field_test_live_pause"]
+            XCTAssertTrue(pause.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.descendants(matching: .any)["field_test_course_live"].exists)
+            XCTAssertTrue(waitUntil(timeout: 10) { app.staticTexts["field_test_live_phase"].label == "跑步中" })
+            Thread.sleep(forTimeInterval: 1.2)
+            captureReferenceScreenshot(name: name + "-running")
+            pause.tap()
+            let display = app.staticTexts[isIFT ? "field_test_live_stage" : "field_test_live_lap"]
+            XCTAssertEqual(display.label, isIFT ? "10" : "第 1 趟")
+            if isIFT && app.frame.width > 700 {
+                defer { XCUIDevice.shared.orientation = .portrait }
+                XCUIDevice.shared.orientation = .landscapeLeft
+                XCTAssertTrue(waitUntil(timeout: 6) { app.frame.width > app.frame.height })
+                XCTAssertTrue(app.descendants(matching: .any)["field_test_course_live"].isHittable)
+                XCTAssertEqual(display.label, "10")
+                captureReferenceScreenshot(name: "IFT-landscape")
+            }
+            app.terminate()
+        }
     }
 
     func testTheSevenBeepTestsAreAllThereAndEachStatesItsCourt() throws {
@@ -1220,6 +1263,27 @@ final class RunningUITests: XCTestCase {
         XCTAssertTrue(waitUntil(timeout: 5) {
             app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'no time allowed a turn'")).firstMatch.exists
         })
+    }
+
+    func testPreviewNewSoundDoesNotReplaceTheChosenCue() {
+        let app = launchApp()
+        openPaceTrainingPlans(app)
+        app.buttons["pace_add_plan_toolbar_button"].tap()
+        let start = app.buttons["pace_cue_start_row"]
+        XCTAssertTrue(start.waitForExistence(timeout: 6))
+        for _ in 0..<5 where !start.isHittable { app.swipeUp() }
+        start.tap()
+        let track = app.buttons["sound_palette_row_trackStart"]
+        XCTAssertTrue(track.waitForExistence(timeout: 6))
+        track.tap()
+        XCTAssertTrue(track.isSelected)
+        let preview = app.buttons["sound_preview_woodStart"]
+        for _ in 0..<3 where !preview.isHittable { app.swipeUp() }
+        preview.tap()
+        XCTAssertTrue(track.isSelected)
+        XCTAssertFalse(app.buttons["sound_palette_row_woodStart"].isSelected)
+        app.buttons["sound_picker_done_button"].tap()
+        XCTAssertTrue(waitUntil(timeout: 5) { start.label.contains("Long pulse") })
     }
 
     func testPaceAddPlanDoesNotClearExistingGroups() throws {

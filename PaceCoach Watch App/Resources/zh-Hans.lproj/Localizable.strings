@@ -249,3 +249,15 @@
 "watch_type" = "训练类型";
 "watch_repeat_count" = "跑动次数";
 "watch_segment_count" = "分段数";
+"sound_track_start" = "出发 · 长脉冲";
+"sound_track_split" = "分段 · 计时门";
+"sound_track_rest" = "休息 · 双脉冲";
+"sound_track_finish" = "结束 · 终场号";
+"sound_wood_start" = "出发 · 木块双击";
+"sound_wood_split" = "分段 · 木拍";
+"sound_wood_rest" = "休息 · 低木音";
+"sound_wood_finish" = "结束 · 三连拍";
+"sound_start_triad" = "出发 · 双音上行";
+"sound_split_tick" = "分段 · 双响";
+"sound_rest_bell" = "休息 · 场铃";
+"sound_finish_arpeggio" = "结束 · 三声下行";

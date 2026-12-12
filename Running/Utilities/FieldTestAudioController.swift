@@ -46,9 +46,12 @@ nonisolated enum FieldTestSchedule {
             switch cue.kind {
             case .speech(let speech):
                 guard let deadline = cue.deadline, deadline > time else { continue }
-                let start = max(cue.time, deadline - speechDuration(speech), time)
+                let duration = speechDuration(speech)
+                // Never let a long voice or a late resume obscure a pacing signal.
+                guard duration > 0, max(cue.time, time) + duration <= deadline + 1e-9 else { continue }
+                let start = max(cue.time, deadline - duration, time)
                 planned.append(Planned(cue: cue, start: start))
-            case .beep, .levelStart, .stageEnd, .finished, .countdown:
+            case .beep, .levelStart, .shuttleStart, .stageEnd, .finished, .countdown:
                 guard cue.time >= time - 0.001 else { continue }
                 planned.append(Planned(cue: cue, start: cue.time))
             }
@@ -101,7 +104,7 @@ nonisolated enum FieldTestTone: Hashable, CaseIterable {
     static func tone(for cue: FieldTestCue) -> FieldTestTone? {
         switch cue.kind {
         case .beep: return .beep
-        case .levelStart: return .levelStart
+        case .levelStart, .shuttleStart: return .levelStart
         case .stageEnd: return .stageEnd
         case .finished: return .finished
         case .countdown: return .countdown
@@ -109,16 +112,31 @@ nonisolated enum FieldTestTone: Hashable, CaseIterable {
         }
     }
 
-    /// The official recordings use one note for a line beep and a rising pair to
-    /// open a speed level, which is all an athlete needs to tell them apart.
-    /// The 30-15's own recordings use one long 571 Hz note for the start and for
-    /// every line alike, and a chord to close a stage.
+    /// Each Yo-Yo shuttle has its own up / single / down pattern, even
+    /// within one speed level. Only the spoken level changes between blocks.
     func notes(for family: FieldTestFamily) -> [(frequency: Double, duration: TimeInterval)] {
         switch self {
-        case .beep: return family == .intermittentFitness ? [(571, 0.61)] : [(350, 0.14)]
-        case .levelStart: return family == .intermittentFitness ? [(571, 0.61)] : [(350, 0.2), (500, 0.1)]
-        case .stageEnd: return family == .intermittentFitness ? [] : [(500, 0.3)]
-        case .finished: return [(660, 0.12), (520, 0.12), (392, 0.24)]
+        case .beep:
+            switch family {
+            case .intermittentFitness: return [(571.7, 0.61)]
+            case .yoyo: return [(350, 0.245)]
+            case .shuttleBeep: return [(463.2, 0.304)]
+            }
+        case .levelStart:
+            switch family {
+            case .intermittentFitness: return [(571.7, 0.61)]
+            case .yoyo: return [(400, 0.125), (460, 0.125)]
+            case .shuttleBeep: return [(157, 0.715)]
+            }
+        case .stageEnd:
+            switch family {
+            case .intermittentFitness: return []
+            case .yoyo: return [(460, 0.125), (400, 0.125)]
+            case .shuttleBeep: return [(500, 0.3)]
+            }
+        case .finished:
+            if family == .shuttleBeep { return [(157, 0.715)] }
+            return [(660, 0.12), (520, 0.12), (392, 0.24)]
         case .countdown: return [(880, 0.1)]
         }
     }
@@ -146,35 +164,47 @@ extension FieldTestCue.Kind {
 nonisolated enum FieldTestTones {
     /// One buffer per tone, in the format the audio engine runs, sounding as the
     /// test's own recordings do.
-    static func make(format: AVAudioFormat, family: FieldTestFamily) -> [FieldTestTone: AVAudioPCMBuffer] {
+    static func make(format: AVAudioFormat, family: FieldTestFamily, classicYoYo: Bool = false) -> [FieldTestTone: AVAudioPCMBuffer] {
         var buffers: [FieldTestTone: AVAudioPCMBuffer] = [:]
         for tone in FieldTestTone.allCases {
-            if let chord = tone.chord(for: family) {
+            if family == .yoyo, classicYoYo {
+                // The classic tracks mark changes of level only. All other
+                // onsets use one short beep, including departures within a level.
+                let notes: [(frequency: Double, duration: TimeInterval)]
+                switch tone {
+                case .levelStart: notes = [(350, 0.18), (500, 0.12)]
+                case .beep, .stageEnd: notes = [(350, 0.14)]
+                case .finished, .countdown: notes = tone.notes(for: .yoyo)
+                }
+                buffers[tone] = render(notes, family: .yoyo, format: format)
+            } else if let chord = tone.chord(for: family) {
                 if let buffer = renderChord(chord.frequencies, duration: chord.duration, format: format) { buffers[tone] = buffer }
-            } else if let buffer = render(tone.notes(for: family), format: format) {
+            } else if let buffer = render(tone.notes(for: family), family: family, format: format) {
                 buffers[tone] = buffer
             }
         }
         return buffers
     }
 
-    /// Square-wave-like partials (1, 1/3, 1/5, 1/7) as measured on the reference
-    /// beeps, driven into a soft clipper so the note is as loud as a square wave
-    /// — and sends its harmonics where a small speaker can make them heard —
-    /// with a short attack and release per note so the edges do not click.
-    private static func sample(_ frequency: Double, at t: Double) -> Double {
+    /// Shape the overtones directly. The IFT line sound has a softer
+    /// third and fifth than the nearly square Yo-Yo signals.
+    private static func sample(_ frequency: Double, at t: Double, family: FieldTestFamily) -> Double {
         let angle = 2 * Double.pi * frequency * t
-        let partials = sin(angle) + 0.25 * sin(3 * angle) + 0.16 * sin(5 * angle) + 0.1 * sin(7 * angle)
-        return tanh(Self.drive * partials / Self.partialsPeak) / tanh(Self.drive)
+        if family == .shuttleBeep, frequency == 157 {
+            // The level horn carries on small speakers through its upper partials.
+            let body = sin(angle) + 0.78 * sin(2 * angle) + 0.48 * sin(3 * angle)
+            return tanh(3 * (body + 0.19 * sin(7 * angle)))
+        }
+        if family != .intermittentFitness { return tanh(4 * sin(angle)) }
+        return sin(angle) + 0.27 * sin(3 * angle) + 0.105 * sin(5 * angle) + 0.04 * sin(7 * angle)
     }
 
-    private static let partialsPeak = 1.51
     /// How hard the partials are driven into the clipper.
     private static let drive = 2.5
     /// Just under full scale: nothing clips after the mixer, however the volume is set.
     private static let level = 0.95
 
-    private static func render(_ notes: [(frequency: Double, duration: TimeInterval)], format: AVAudioFormat) -> AVAudioPCMBuffer? {
+    private static func render(_ notes: [(frequency: Double, duration: TimeInterval)], family: FieldTestFamily, format: AVAudioFormat) -> AVAudioPCMBuffer? {
         let rate = format.sampleRate
         let attack = Int(rate * 0.004), release = Int(rate * 0.03)
         let frames = notes.reduce(0) { $0 + Int(rate * $1.duration) }
@@ -188,8 +218,8 @@ nonisolated enum FieldTestTones {
             for i in 0..<length {
                 var envelope = 1.0
                 if i < attack { envelope = Double(i) / Double(max(1, attack)) }
-                if length - i < release { envelope = Double(length - i) / Double(max(1, release)) }
-                let value = sample(note.frequency, at: Double(i) / rate) * envelope
+                if length - i < release { envelope = Double(length - 1 - i) / Double(max(1, release)) }
+                let value = sample(note.frequency, at: Double(i) / rate, family: family) * envelope
                 data[cursor] = Float(value)
                 peak = max(peak, abs(value))
                 cursor += 1
@@ -215,7 +245,7 @@ nonisolated enum FieldTestTones {
             let sum = frequencies.reduce(0.0) { $0 + sin(2 * Double.pi * $1 * t) } / Double(frequencies.count)
             var envelope = 1.0
             if i < attack { envelope = Double(i) / Double(max(1, attack)) }
-            if frames - i < release { envelope = Double(frames - i) / Double(max(1, release)) }
+            if frames - i < release { envelope = Double(frames - 1 - i) / Double(max(1, release)) }
             let value = tanh(Self.drive * sum) / tanh(Self.drive) * envelope
             data[i] = Float(value)
             peak = max(peak, abs(value))
@@ -250,7 +280,12 @@ nonisolated enum FieldTestTones {
 enum FieldTestSpeechText {
     static func text(for speech: FieldTestCue.Kind.Speech, kind: FieldTestKind) -> String {
         switch speech {
-        case .intro: return kind.nameKey.localized
+        case .intro:
+            if kind.family == .intermittentFitness {
+                return (kind == .ift28m10 ? "field_test_ift_intro_b" : "field_test_ift_intro_a").localized
+            }
+            return kind.nameKey.localized
+        case .line(let line): return String(format: "field_test_ift_line".localized, line.rawValue)
         case .level(let label): return String(format: "field_test_speech_level".localized, label)
         case .speed(let speed): return String(format: "field_test_speech_speed".localized, speedText(speed))
         case .quickSpeed(let speed): return String(format: "field_test_speech_speed_quick".localized, speedText(speed))
@@ -334,10 +369,12 @@ nonisolated final class FieldTestSpeechRenderer {
 
     init(language: String, target: AVAudioFormat) {
         self.target = target
-        let installed = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix(language) }
-        // Prefer the fuller voice when the user has downloaded one (premium > enhanced > default).
+        // Match the spoken language before comparing quality. A premium
+        // Cantonese voice should not override Mandarin for Simplified Chinese.
+        let locale = language == "zh" ? "zh-CN" : (language == "en" ? "en-US" : language)
+        let installed = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == locale }
         voice = installed.max { $0.quality.rawValue < $1.quality.rawValue }
-            ?? AVSpeechSynthesisVoice(language: language)
+            ?? AVSpeechSynthesisVoice(language: locale)
     }
 
     func render(_ text: String) async -> Outcome {
@@ -458,6 +495,7 @@ final class FieldTestAudioController: ObservableObject {
     private let timeScale: Double
     /// False for beeps only, when the coach turns the voice off.
     private let speaks: Bool
+    private let classicYoYo: Bool
     private var tonePlayer: AVAudioPlayerNode?
     private var speechPlayer: AVAudioPlayerNode?
     private var tones: [FieldTestTone: AVAudioPCMBuffer] = [:]
@@ -465,15 +503,17 @@ final class FieldTestAudioController: ObservableObject {
     private var renderer: FieldTestSpeechRenderer?
     private var anchorHost: TimeInterval = 0
     private var anchorTime: TimeInterval = 0
+    private var playbackEnd: TimeInterval = 0
     private var pausedAt: TimeInterval = 0
     private var ticker: Timer?
     private var interruptionObserver: NSObjectProtocol?
 
-    init(test: FieldTestProtocol, language: String, timeScale: Double = 1, speaks: Bool = true, sound: SoundManager) {
+    init(test: FieldTestProtocol, language: String, timeScale: Double = 1, speaks: Bool = true, classicYoYo: Bool = true, sound: SoundManager) {
         self.test = test
         self.speechLanguage = language
         self.timeScale = timeScale
         self.speaks = speaks
+        self.classicYoYo = classicYoYo && test.kind.family == .yoyo
         self.sound = sound
         progress = test.progress(at: -test.leadIn)
     }
@@ -512,7 +552,7 @@ final class FieldTestAudioController: ObservableObject {
         tonePlayer = sound.makeCuePlayer()
         speechPlayer = speaks && tonePlayer != nil ? sound.makeCuePlayer() : nil
         isAudible = tonePlayer != nil
-        tones = FieldTestTones.make(format: sound.cueFormat, family: test.kind.family)
+        tones = FieldTestTones.make(format: sound.cueFormat, family: test.kind.family, classicYoYo: classicYoYo)
         if isAudible && speaks {
             await prepareSpeech()
             // stop() may have been called while the voice was still rendering.
@@ -569,7 +609,8 @@ final class FieldTestAudioController: ObservableObject {
     private func schedule(from time: TimeInterval) {
         let base = mach_absolute_time()
         scheduledTones.removeAll()
-        let planned = FieldTestSchedule.plan(test.cues, from: time) { self.duration(of: self.speech[$0]) }
+        playbackEnd = test.endTime
+        let planned = FieldTestSchedule.plan(test.cues, from: time) { self.duration(of: self.speech[$0]) * timeScale }
         // With nothing to play the clock is all there is, and it does not wait.
         let next = tonePlayer == nil ? nil : planned.first { FieldTestTone.tone(for: $0.cue) != nil }?.start
         let hold = FieldTestSchedule.hold(clock: time, firstToneAt: next, timeScale: timeScale)
@@ -581,10 +622,15 @@ final class FieldTestAudioController: ObservableObject {
             let host = FieldTestSchedule.hostTime(for: item.start, clock: time, atBase: base, hold: hold, timeScale: timeScale)
             switch item.cue.kind {
             case .speech(let phrase):
-                if let buffer = speech[phrase] { speechPlayer?.scheduleBuffer(buffer, at: AVAudioTime(hostTime: host)) }
-            case .beep, .levelStart, .stageEnd, .finished, .countdown:
-                if let tone = FieldTestTone.tone(for: item.cue), let buffer = tones[tone] {
+                if let buffer = speech[phrase], let speechPlayer {
+                    speechPlayer.scheduleBuffer(buffer, at: AVAudioTime(hostTime: host))
+                    playbackEnd = max(playbackEnd, item.start + duration(of: buffer) * timeScale)
+                }
+            case .beep, .levelStart, .shuttleStart, .stageEnd, .finished, .countdown:
+                let tone = classicYoYo && item.cue.kind == .shuttleStart ? .beep : FieldTestTone.tone(for: item.cue)
+                if let tone, let buffer = tones[tone] {
                     tonePlayer.scheduleBuffer(buffer, at: AVAudioTime(hostTime: host))
+                    playbackEnd = max(playbackEnd, item.start + duration(of: buffer) * timeScale)
                     scheduledTones.append(ScheduledTone(cue: item.cue, host: host))
                 }
             }
@@ -676,7 +722,7 @@ final class FieldTestAudioController: ObservableObject {
     private func tick() {
         progress = test.progress(at: currentTime)
         // The closing tone and its call come after the last beep; they are allowed to finish.
-        let closing = (test.cues.last?.time ?? test.endTime) + 0.5
+        let closing = playbackEnd + 0.1 * timeScale
         if progress.phase == .finished, currentTime >= closing {
             ticker?.invalidate()
             ticker = nil

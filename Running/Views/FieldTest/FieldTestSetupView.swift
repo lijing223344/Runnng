@@ -8,6 +8,7 @@ struct FieldTestSessionLaunch: Identifiable {
     var kind: FieldTestKind
     var athletes: [Athlete]
     var speaks = true
+    var classicYoYo = true
     /// The rule the coach set for this test: missed lines that end an athlete.
     var missesBeforeOut = FieldTestSettings.defaultMissesBeforeOut(.yoyo)
 }
@@ -20,6 +21,7 @@ struct FieldTestSetupView: View {
     private let only: Set<UUID>
 
     @ObservedObject private var storage = StorageManager.shared
+    @AppStorage("fieldTestClassicYoYo") private var classicYoYo = true
     @State private var settings: FieldTestSettings
     @State private var family: FieldTestFamily
     /// The variant last picked in each family, so switching back and forth keeps both.
@@ -144,7 +146,9 @@ struct FieldTestSetupView: View {
             // fixes the starting speed and the steps, and the court where there is a choice.
             // Two columns for four, three for the seven beep tests, so the
             // athletes below stay on the first screen.
-            let columns = [GridItem(.adaptive(minimum: variantsInFamily.count > 4 ? 100 : 108), spacing: DS.Space.sm)]
+            let columns = variantsInFamily.count == 4
+                ? Array(repeating: GridItem(.flexible(), spacing: DS.Space.sm), count: 2)
+                : [GridItem(.adaptive(minimum: 100), spacing: DS.Space.sm)]
             LazyVGrid(columns: columns, spacing: DS.Space.sm) {
                 ForEach(variantsInFamily) { variant in
                     DSPresetTile(title: variant.shortNameKey.localized, isSelected: variant == kind) {
@@ -152,6 +156,16 @@ struct FieldTestSetupView: View {
                     }
                     .accessibilityIdentifier("field_test_variant_\(variant.rawValue)")
                 }
+            }
+            FieldCourseDiagram(test: test)
+                .accessibilityIdentifier("field_test_course_setup")
+            if family == .yoyo {
+                Picker("field_test_signal".localized, selection: $classicYoYo) {
+                    Text("field_test_signal_classic".localized).tag(true)
+                    Text("field_test_signal_direction".localized).tag(false)
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("field_test_yoyo_signal")
             }
             Text(kind.detail(beforeOut: settings.missesBeforeOut(for: family)))
                 .font(DS.Typo.cardSubtitle)
@@ -428,7 +442,7 @@ struct FieldTestSetupView: View {
         next.lastKind = kind
         settings = next
         StorageManager.shared.saveFieldTestSettings(next)
-        session = FieldTestSessionLaunch(kind: kind, athletes: participants, speaks: settings.voiceEnabled,
+        session = FieldTestSessionLaunch(kind: kind, athletes: participants, speaks: settings.voiceEnabled, classicYoYo: classicYoYo,
                                          missesBeforeOut: settings.missesBeforeOut(for: family))
     }
 

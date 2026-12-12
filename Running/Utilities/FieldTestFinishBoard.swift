@@ -83,11 +83,7 @@ nonisolated struct FieldTestFinishBoard: Sendable {
             // A beep every half court inside the 30 s run. The beep that starts
             // a run is a start signal, not a line to be reached.
             return test.segments.enumerated().flatMap { index, segment in
-                test.cues.compactMap { cue in
-                    guard case .beep = cue.kind,
-                          cue.time > segment.startTime, cue.time < segment.endTime else { return nil }
-                    return (cue.time, index)
-                }
+                segment.stage.lineTimes.map { (segment.startTime + $0, index) }
             }
         case .shuttleBeep:
             return test.segments.enumerated().map { ($0.element.endTime, $0.offset) }

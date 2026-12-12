@@ -190,7 +190,7 @@ struct PaceRunBatchTrainingView: View {
         case .countdown(let seconds):
             soundManager.playCountdown(seconds)
         case .start(let elapsed):
-            if elapsed < 1 { soundManager.playConfiguredRunStartSound() }
+            if elapsed < 1 { soundManager.playSound(session.plans.lazy.compactMap { $0.training.groups.first?.startSound }.first ?? .startTriad) }
             updateAllPlans(elapsed: elapsed)
         case .training(let elapsed):
             updateAllPlans(elapsed: elapsed)
@@ -200,7 +200,7 @@ struct PaceRunBatchTrainingView: View {
     private func updateAllPlans(elapsed: TimeInterval) {
         guard !isGlobalPaused else { return }
         // A delayed callback can cross several phases. Skip their expired audio cues.
-        let cues = elapsed < 1 ? soundManager : nil
+        var cues: TrainingTickAudio? = elapsed < 1 ? TrainingTickAudio() : nil
         let epsilon = 0.000_001
 
         for planIndex in session.plans.indices {
@@ -235,12 +235,12 @@ struct PaceRunBatchTrainingView: View {
                                 let finishedIndex = max(0, planStates[planIndex].groupStates[groupIndex].currentSegment - 1)
                                 let restAfter = max(0, group.restAfterSegment(finishedIndex))
                                 if restAfter > epsilon {
-                                    cues?.playSegmentShortWhistle()
+                                    cues?.playSound(group.segmentSound)
                                     planStates[planIndex].groupStates[groupIndex].phase = .resting
                                     planStates[planIndex].groupStates[groupIndex].remainingTime = restAfter
                                     planStates[planIndex].groupStates[groupIndex].restKind = .segment
                                 } else {
-                                    cues?.playSegmentShortWhistle()
+                                    cues?.playSound(group.segmentSound)
                                     planStates[planIndex].groupStates[groupIndex].currentSegment += 1
                                     let nextSegIndex = max(0, planStates[planIndex].groupStates[groupIndex].currentSegment - 1)
                                     planStates[planIndex].groupStates[groupIndex].remainingTime = max(0, group.timeForSegment(nextSegIndex))
@@ -251,7 +251,7 @@ struct PaceRunBatchTrainingView: View {
                                 if planStates[planIndex].groupStates[groupIndex].currentSet < group.effectiveSetCount {
                                     let setRest = group.effectiveSetRest
                                     if setRest > epsilon {
-                                        cues?.playSegmentShortWhistle()
+                                        cues?.playSound(group.segmentSound)
                                         planStates[planIndex].groupStates[groupIndex].phase = .resting
                                         planStates[planIndex].groupStates[groupIndex].remainingTime = setRest
                                         planStates[planIndex].groupStates[groupIndex].restKind = .set
@@ -261,7 +261,7 @@ struct PaceRunBatchTrainingView: View {
                                         planStates[planIndex].groupStates[groupIndex].phase = .running
                                         planStates[planIndex].groupStates[groupIndex].remainingTime = max(0, group.timeForSegment(0))
                                         planStates[planIndex].groupStates[groupIndex].restKind = nil
-                                        cues?.playStandardWhistle()
+                                        cues?.playSound(group.startSound)
                                     }
                                 } else {
                                     planStates[planIndex].groupStates[groupIndex].isCompleted = true
@@ -278,7 +278,7 @@ struct PaceRunBatchTrainingView: View {
                                     planStates[planIndex].groupStates[groupIndex].remainingTime = max(0, group.timeForSegment(0))
                                     planStates[planIndex].groupStates[groupIndex].phase = .running
                                     planStates[planIndex].groupStates[groupIndex].restKind = nil
-                                    cues?.playStandardWhistle()
+                                    cues?.playSound(group.startSound)
                                 } else {
                                     planStates[planIndex].groupStates[groupIndex].isCompleted = true
                                     planStates[planIndex].groupStates[groupIndex].phase = .completed
@@ -291,7 +291,7 @@ struct PaceRunBatchTrainingView: View {
                                 planStates[planIndex].groupStates[groupIndex].remainingTime = max(0, group.timeForSegment(nextSegIndex))
                                 planStates[planIndex].groupStates[groupIndex].phase = .running
                                 planStates[planIndex].groupStates[groupIndex].restKind = nil
-                                cues?.playSegmentShortWhistle()
+                                cues?.playSound(group.segmentSound)
                             } else {
                                 planStates[planIndex].groupStates[groupIndex].isCompleted = true
                                 planStates[planIndex].groupStates[groupIndex].phase = .completed
@@ -306,6 +306,7 @@ struct PaceRunBatchTrainingView: View {
             }
         }
 
+        cues?.play(on: soundManager)
         if let state = liveActivityState() {
             TrainingLiveActivityManager.shared.update(state)
         }
