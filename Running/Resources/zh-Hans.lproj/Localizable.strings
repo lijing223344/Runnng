@@ -1,9 +1,9 @@
 "app_name" = "跑步节奏教练";
 "training_subtitle" = "节奏跑与间歇跑训练";
 "pace_run" = "节奏跑";
-"pace_run_desc" = "分段提示的连续跑训练";
+"pace_run_desc" = "按分段配速提示节奏";
 "interval_training" = "间歇跑";
-"interval_training_desc" = "跑歇循环，支持多组同时训练";
+"interval_training_desc" = "多组同步计时，跑歇交替";
 "history" = "历史记录";
 "settings" = "设置";
 "total_distance" = "总距离";
@@ -209,7 +209,7 @@
 "training_tag_model" = "模型";
 "model_400_title" = "400米模型";
 "model_400_desc" = "输入400米目标成绩，自动生成分段目标、累积用时，并生成一个节奏跑计划。";
-"model_400_home_desc" = "按男女 400 米模型生成节奏计划";
+"model_400_home_desc" = "生成分段配速计划";
 "model_400_open" = "打开模型";
 "model_400_controls" = "计划输入";
 "model_400_controls_hint" = "选择模型、分段粒度与目标400米成绩。";
@@ -254,7 +254,7 @@
 "model_400_feature_segments" = "分段目标";
 "model_400_feature_metrics" = "关键指标";
 "mini_hurdle_title" = "小栏架栏距";
-"mini_hurdle_home_desc" = "按 GT 生成 21 栏栏距与摆放点";
+"mini_hurdle_home_desc" = "按 GT 计算 21 栏的摆放点";
 "mini_hurdle_hero_title" = "输入 GT 高度，生成小栏架摆放点";
 "mini_hurdle_desc" = "先量大转子高度，再选择 Mann 默认或 Clark 区间。结果用于现场摆栏和节奏微调，不是医学腿长评估。";
 "mini_hurdle_step_athlete_title" = "选择运动员";
@@ -555,7 +555,7 @@
 /* 现场测试 */
 "field_test_home_section" = "测试与处方";
 "field_test_title" = "现场测试";
-"field_test_home_desc" = "Yo-Yo、30-15、折返蜂鸣，全队一起测";
+"field_test_home_desc" = "Yo-Yo、30-15 IFT、折返蜂鸣";
 "field_test_family_yoyo" = "Yo-Yo";
 "field_test_family_intermittentFitness" = "30-15 IFT";
 "field_test_family_shuttleBeep" = "折返蜂鸣";
@@ -646,7 +646,7 @@
 "field_test_live_cancel" = "取消测试";
 "field_test_stop_title" = "结束测试？";
 "field_test_stop_message" = "还有 %d 人在测。";
-"field_test_stop_score_rest" = "其余人按最后完成的成绩记录并结束";
+"field_test_stop_score_rest" = "按最后完成的成绩记录并结束";
 "field_test_stop_drop_rest" = "结束，其余人不记成绩";
 
 /* 结果与历史 */
@@ -675,7 +675,8 @@
 "field_test_step_up" = "加一段";
 "field_test_save_button" = "保存并更新档案（%d 人）";
 "field_test_saved_toast" = "已保存 %d 条成绩";
-"field_test_saved_markers" = "已保存 %d 条 · %d 人的 %@ 已写入档案";
+/* 位置占位符：三个参数依次是「成绩条数、指标名、人数」，与代码传参顺序一致，语序可随意。 */
+"field_test_saved_markers" = "已保存 %1$d 条 · %3$d 人的 %2$@ 已写入档案";
 "field_test_plan_hit" = "安排 HIT 训练";
 "field_test_link_note_shuttleBeep" = "保存后，每人的末级速度写入档案作为 MAS，HIT 处方按它算速度。";
 "field_test_link_note_intermittentFitness" = "保存后，每人的末级速度写入档案作为 VIFT；没有 MAS 时按 VIFT ÷ 1.2 估算。";
@@ -688,12 +689,15 @@
 "field_test_export_blank_pdf" = "空白记录表 PDF";
 "field_test_export_csv" = "CSV 表格";
 "field_test_close" = "关闭";
+"field_test_discard_title" = "放弃这次成绩？";
+"field_test_discard_message" = "有 %d 条成绩还没保存。";
+"field_test_discard_confirm" = "放弃";
 "field_test_history_empty" = "还没有测试记录";
 "field_test_history_empty_hint" = "测完一次，成绩和记录表会留在这里。";
 "field_test_history_athletes" = "%d 人";
 "field_test_history_tied" = "%d 人并列";
 "field_test_history_delete" = "删除这次测试";
-"field_test_history_delete_message" = "将删除 %d 条成绩，运动员档案不受影响。";
+"field_test_history_delete_message" = "将删除 %d 条成绩。关联速度会恢复为上次测试值，没有更早的记录时会清空。";
 "field_test_history_today" = "今天";
 
 /* 运动员档案 */
@@ -742,7 +746,7 @@
 
 /* HIT 生成器（模板出自 HIT Builder v2.0，Mladen Jovanovic） */
 "hit_generator_title" = "HIT 生成器";
-"hit_generator_home_desc" = "按 MAS、VIFT、ASR 自动分组排间歇";
+"hit_generator_home_desc" = "按 MAS、VIFT 或 ASR 分组";
 "hit_athletes" = "参训运动员";
 "hit_no_athletes" = "还没有运动员指标。先在档案里录入 MAS 或 VIFT，或测一次 30-15。";
 "hit_template" = "模板";
@@ -794,14 +798,14 @@
 "hit_missing" = "缺少 %@，暂未分组";
 "hit_enter" = "录入";
 "hit_test_instead" = "去测试";
-"hit_fresh_banner" = "刚测完：%@ · %d 人%@";
-"hit_fresh_markers" = " · %@ 已写入档案";
+"hit_fresh_banner" = "%@ · %d 人%@";
+"hit_fresh_markers" = " · %@ 已更新";
 "hit_from_test_banner" = "%@ · %d 人";
 "hit_lane_title" = "%@ 组 · %d 人";
 "hit_lane_distance" = "%d m";
 "hit_max_deviation" = "最大偏差 %@";
 "hit_no_lanes" = "还没有可分组的运动员。先在档案里录入指标，或换一种处方方式。";
-"hit_lanes_note" = "全队同一时刻起停，每组跑自己的距离；锥桶按组色摆放。";
+"hit_lanes_note" = "本机统一起停，各组按颜色摆放锥桶。含名单的计划不同步到手表。";
 "hit_generate" = "生成训练（%d 组）";
 "hit_lane_name" = "%@ 组";
 "hit_lane_shuttle" = "折返 %2$d 趟 · 锥桶间距 %1$d m";
@@ -829,3 +833,11 @@
 "group_scale_action" = "复制并缩放";
 "group_scale_title" = "按原组速度的百分之多少缩放？";
 "group_scale_message" = "复制「%@」：同样的距离，按所选速度把每次跑与歇拉长或缩短。";
+"field_test_return_hit" = "返回 HIT 计划";
+"field_test_stop_one" = "还有 1 人在测。";
+"home_test_history_detail" = "查看成绩与导出记录表";
+"hit_generate_one" = "生成训练（1 组）";
+"hit_from_test_banner_one" = "%@ · %d 人";
+"hit_fresh_banner_one" = "%@ · %d 人%@";
+"field_test_saved_one" = "已保存 1 条成绩";
+"hit_invalid_distance" = "请检查速度、折返次数和起步转身耗时。每段至少 1 米，每趟最多 100 公里。";

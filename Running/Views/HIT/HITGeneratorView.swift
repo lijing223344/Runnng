@@ -11,6 +11,7 @@ struct HITGeneratorView: View {
     var preselected: Set<UUID> = []
     /// A line at the top on where these athletes and their speeds come from.
     var banner: String?
+    var measuredSpeed: HITMarker?
     /// Set when the generator stands on its own, over a test.
     var onClose: (() -> Void)?
 
@@ -49,23 +50,16 @@ struct HITGeneratorView: View {
     var body: some View {
         ZStack {
             DS.Colors.bg.ignoresSafeArea()
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: DS.Space.lg) {
-                    if let banner {
-                        bannerCard(banner)
-                    }
-                    templateCard
-                    doseCard
-                    lanesCard
-                    athletesCard
+            CoachingColumns {
+                if let banner {
+                    bannerCard(banner)
                 }
-                .padding(.horizontal, DS.Space.page)
-                .padding(.top, DS.Space.sm)
-                .padding(.bottom, DS.Space.lg)
-                .dsReadableColumn(640)
-                .frame(maxWidth: .infinity)
+                templateCard
+                doseCard
+            } roster: {
+                lanesCard
+                athletesCard
             }
-            .scrollDismissesKeyboard(.interactively)
             .accessibilityIdentifier("hit_generator_scroll")
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { generateBar }
@@ -104,6 +98,10 @@ struct HITGeneratorView: View {
             guard !didLoad else { return }
             didLoad = true
             reload()
+            if measuredSpeed == .mas || (measuredSpeed == nil && !pool.isEmpty &&
+                pool.allSatisfy({ $0.vift == nil }) && pool.contains(where: { $0.mas != nil })) {
+                method = .mas
+            }
             adopt(template)
         }
     }
@@ -323,6 +321,7 @@ struct HITGeneratorView: View {
                     .foregroundStyle(DS.Colors.hitInk)
                     .accessibilityIdentifier("hit_intensity_value")
                 Text(markerName(method))
+                    .accessibilityIdentifier("hit_selected_method")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(DS.Colors.textSecondary)
             }
@@ -375,8 +374,8 @@ struct HITGeneratorView: View {
             ForEach(lanes) { lane in
                 laneRow(lane)
             }
-            if lanes.isEmpty, plan.missing.isEmpty {
-                Text("hit_no_lanes".localized)
+            if lanes.isEmpty, !plan.plans.isEmpty || plan.missing.isEmpty {
+                Text((plan.plans.isEmpty ? "hit_no_lanes" : "hit_invalid_distance").localized)
                     .font(DS.Typo.cardSubtitle)
                     .foregroundStyle(DS.Colors.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -416,7 +415,7 @@ struct HITGeneratorView: View {
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(DS.Colors.textPrimary)
                         .padding(.horizontal, DS.Space.md)
-                        .frame(height: 32)
+                        .frame(minHeight: 44)
                         .background(
                             RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                                 .fill(DS.Colors.field)
@@ -433,7 +432,7 @@ struct HITGeneratorView: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(DS.Colors.textPrimary)
                     .padding(.horizontal, DS.Space.md)
-                    .frame(height: 32)
+                    .frame(minHeight: 44)
                     .background(
                         RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                             .fill(DS.Colors.field)
@@ -493,7 +492,7 @@ struct HITGeneratorView: View {
 
     private var generateBar: some View {
         Button(action: generate) {
-            Text(String(format: "hit_generate".localized, lanes.count))
+            Text(lanes.count == 1 ? "hit_generate_one".localized : String(format: "hit_generate".localized, lanes.count))
                 .font(.system(size: 16, weight: .semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
@@ -512,6 +511,8 @@ struct HITGeneratorView: View {
         }
         .buttonStyle(ScaleButtonStyle())
         .disabled(lanes.isEmpty)
+        .frame(maxWidth: 640)
+        .frame(maxWidth: .infinity)
         .padding(.horizontal, DS.Space.page)
         .padding(.vertical, DS.Space.md)
         .background(DS.Colors.bg)
@@ -578,7 +579,9 @@ struct HITGeneratorView: View {
     /// A template comes with its own dose: its lowest intensity, and as many
     /// repetitions, sets and as much rest as its shortest volume holds.
     private func adopt(_ template: HITTemplate) {
-        method = template.methods.first { $0 == .ift } ?? template.methods[0]
+        if !template.methods.contains(method), let first = template.methods.first {
+            method = template.methods.contains(.ift) ? .ift : first
+        }
         if let dose = template.dose(for: method) { intensity = dose.from }
         reps = template.defaultReps
         sets = template.defaultSets

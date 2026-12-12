@@ -19,6 +19,21 @@ final class FieldTestSpeechRendererTests: XCTestCase {
         }
     }
 
+    func testInstalledVoiceDeliversConsecutiveAudiblePhrases() async throws {
+        try XCTSkipUnless(AVSpeechSynthesisVoice.speechVoices().contains { $0.language == "en-US" },
+                          "No US English voice installed")
+        let renderer = FieldTestSpeechRenderer(language: "en-US", target: format)
+        for phrase in ["Level five", "Level six"] {
+            guard case .buffer(let buffer) = await renderer.render(phrase) else {
+                return XCTFail("An installed voice must return audio for \(phrase)")
+            }
+            let channel = try XCTUnwrap(buffer.floatChannelData?[0])
+            XCTAssertGreaterThan(buffer.frameLength, 0)
+            let samples = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))
+            XCTAssertTrue(samples.contains { abs($0) > 0.01 })
+        }
+    }
+
     func testAbortingARenderEndsTheWaitAtOnce() async {
         let renderer = FieldTestSpeechRenderer(language: "en-US", target: format)
         let started = Date()

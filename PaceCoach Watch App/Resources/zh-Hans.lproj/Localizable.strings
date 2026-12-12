@@ -223,14 +223,14 @@
 "model_400_feature_metrics" = "关键指标";
 
 /* Watch 专用字符串 */
-"watch_no_plans" = "暂无同步的计划\n请在 iPhone 上打开 PaceCoach 同步";
+"watch_no_plans" = "暂无训练计划";
 "watch_sync" = "同步";
 "watch_start" = "开始";
 "watch_running" = "跑动中";
 "watch_resting" = "休息中";
 "watch_segment" = "段";
 "watch_set" = "组";
-"watch_rep" = "次";
+"watch_rep" = "趟";
 "watch_stop_confirm" = "确定停止训练？";
 "watch_stop" = "停止";
 "watch_cancel" = "取消";
@@ -238,3 +238,14 @@
 "watch_done" = "完成";
 "groups_count" = "组";
 "reps_short" = "次";
+"watch_choose_group" = "选择所在组";
+"watch_no_health" = "后台计时不可用";
+"watch_health_detail" = "请在「健康」中允许记录体能训练，以便落腕后继续计时。也可先在亮屏时使用。";
+"watch_foreground" = "仅亮屏使用";
+"watch_foreground_label" = "仅亮屏";
+"watch_invalid_plan" = "计划无法使用，请从 iPhone 重新同步。";
+"watch_set_rest" = "组间休息";
+"watch_sync_offline" = "打开 iPhone 上的 PaceCoach 同步计划。";
+"watch_type" = "训练类型";
+"watch_repeat_count" = "跑动次数";
+"watch_segment_count" = "分段数";

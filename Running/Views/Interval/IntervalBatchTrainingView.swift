@@ -213,6 +213,7 @@ struct IntervalBatchTrainingView: View {
                 while remainingElapsed > epsilon && !planStates[planIndex].groupStates[groupIndex].isCompleted {
 
                     let currentRemaining = max(0, planStates[planIndex].groupStates[groupIndex].remainingTime)
+                    planStates[planIndex].groupStates[groupIndex].trainingSeconds += min(currentRemaining, remainingElapsed)
                     if currentRemaining > remainingElapsed + epsilon {
                         let previous = currentRemaining
                         let next = currentRemaining - remainingElapsed
@@ -339,7 +340,7 @@ struct IntervalBatchTrainingView: View {
             final: liveActivityState(isComplete: allCompleted),
             keepVisibleFor: allCompleted ? 90 : 0
         )
-        if sessionStartedAt != nil {
+        if sessionStartedAt != nil, !isCountdown {
             saveTrainingRecords(completed: false)
         }
         dismiss()
@@ -356,13 +357,16 @@ struct IntervalBatchTrainingView: View {
     private func saveTrainingRecords(completed: Bool) {
         let endAt = Date()
         for index in session.plans.indices where index < planStates.count && !planStates[index].didSaveRecord {
+            let groups = planStates[index].groupStates
+            guard let seconds = groups.map(\.trainingSeconds).max(), seconds > 0 else { continue }
             planStates[index].didSaveRecord = true
             guard let record = try? TrainingRecordFactory.makeRecord(
                 for: session.plans[index].training,
                 userId: StorageManager.shared.currentUser?.id ?? "",
                 sessionStartedAt: sessionStartedAt,
                 endAt: endAt,
-                completed: completed
+                completed: completed || groups.allSatisfy(\.isCompleted),
+                trainingSeconds: seconds
             ) else { continue }
             StorageManager.shared.addTrainingRecord(record)
         }

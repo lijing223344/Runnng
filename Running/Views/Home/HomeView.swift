@@ -5,7 +5,9 @@ struct HomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var localization = LocalizationManager.shared
     @ObservedObject private var storage = StorageManager.shared
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var selectedTab: HomeTab = .training
+    @State private var recentPlans: [SavedPlan] = []
     @State private var weekSessions = 0
     @State private var weekSeconds: TimeInterval = 0
     @State private var lastSessionDate: Date?
@@ -39,7 +41,7 @@ struct HomeView: View {
             }
             .navigationBarHidden(true)
         }
-        .onAppear(perform: refreshDashboard)
+        .onChange(of: storage.recordsRevision) { _, _ in refreshDashboard() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { refreshDashboard() }
         }
@@ -48,46 +50,84 @@ struct HomeView: View {
     // MARK: - Training Tab
 
     private var trainingContent: some View {
-        ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 0) {
-                DSPageHeader(
-                    title: "app_name".localized,
-                    subtitle: "training_subtitle".localized,
-                    dateLine: Date.now.formatted(
-                        Date.FormatStyle(date: .abbreviated, time: .omitted).locale(displayLocale)
-                    ),
-                    tick: DS.Colors.paceRun
-                )
-
-                weekBand
-                    .padding(.top, DS.Space.xxl)
-
-                DSSectionLabel(text: "training_items".localized)
-                    .padding(.top, DS.Space.xxxl)
-                    .padding(.bottom, DS.Space.sm)
-
-                entriesPanel
-
-                DSSectionLabel(text: "field_test_home_section".localized)
-                    .padding(.top, DS.Space.xxxl)
-                    .padding(.bottom, DS.Space.sm)
-
-                testEntriesPanel
+        GeometryReader { proxy in
+            let wide = DSLayout.isWide(proxy.size.width) && !typeSize.isAccessibilitySize
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: wide ? 26 : 12) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline) {
+                            title.fixedSize()
+                            Spacer(minLength: DS.Space.md)
+                            today
+                        }
+                        VStack(alignment: .leading) {
+                            title.fixedSize(horizontal: false, vertical: true)
+                            today
+                        }
+                    }
+                    weekBand
+                    let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 22))
+                                      : AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+                    layout {
+                        VStack(alignment: .leading, spacing: DS.Space.sm) {
+                            sectionTitle("training_items".localized)
+                            entriesPanel
+                        }
+                        VStack(alignment: .leading, spacing: DS.Space.sm) {
+                            sectionTitle("field_test_home_section".localized)
+                            testEntriesPanel
+                        }
+                    }
+                    .environment(\.wideTrainingMenu, wide)
+                    if !recentPlans.isEmpty {
+                        VStack(alignment: .leading, spacing: DS.Space.sm) {
+                            sectionTitle("recent_plans".localized)
+                            entryPanel {
+                                ForEach(recentPlans) { plan in
+                                    if plan.id != recentPlans.first?.id { rowDivider }
+                                    recentRow(plan)
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: 1060)
+                .padding(.horizontal, wide ? 32 : 18)
+                .padding(.top, wide ? 32 : 10)
+                .padding(.bottom, 24)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, DS.Space.page)
-            .padding(.top, DS.Space.sm)
-            .padding(.bottom, 112)
-            .dsReadableColumn()
         }
+        .onAppear(perform: refreshDashboard)
+    }
+
+    private var title: some View {
+        Text("app_name".localized)
+            .font(.title.bold())
+            .foregroundStyle(DS.Colors.textPrimary)
+    }
+
+    private var today: some View {
+        Text(Date.now.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted).locale(displayLocale)))
+            .font(.subheadline)
+            .foregroundStyle(DS.Colors.textSecondary)
+            .fixedSize()
+    }
+
+    private func sectionTitle(_ label: String) -> some View {
+        Text(label)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(DS.Colors.textSecondary)
+            .accessibilityAddTraits(.isHeader)
     }
 
     // MARK: - This week (the screen's one moment: real figures)
 
     private var weekBand: some View {
-        VStack(alignment: .leading, spacing: DS.Space.md) {
-            Text("this_week".localized)
-                .font(DS.Typo.meta)
-                .foregroundStyle(DS.Colors.textTertiary)
+        VStack(alignment: .leading, spacing: DS.Space.sm) {
+            Label("this_week".localized, systemImage: "calendar")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DS.Colors.paceRunInk)
 
             HStack(alignment: .top, spacing: 0) {
                 figureColumn(
@@ -110,7 +150,8 @@ struct HomeView: View {
                 .padding(.leading, DS.Space.md)
             }
         }
-        .padding(DS.Space.lg)
+        .padding(.horizontal, DS.Space.lg)
+        .padding(.vertical, DS.Space.md)
         .background(
             RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
                 .fill(DS.Colors.card)
@@ -119,24 +160,23 @@ struct HomeView: View {
             RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
                 .stroke(DS.Colors.borderLight, lineWidth: 1)
         )
-        .padding(.top, DS.Space.lg)
     }
 
     private func figureColumn(value: String, label: String) -> some View {
         VStack(alignment: .leading, spacing: DS.Space.xxs) {
             Text(value)
-                .font(DS.Typo.figure)
+                .font(.system(.title2, design: .rounded, weight: .semibold))
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .foregroundStyle(DS.Colors.textPrimary)
             Text(label)
-                .font(DS.Typo.meta)
-                .foregroundStyle(DS.Colors.textTertiary)
-                .lineLimit(1)
+                .font(.caption)
+                .foregroundStyle(DS.Colors.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.trailing, DS.Space.md)
+        .accessibilityElement(children: .combine)
     }
 
     private var columnDivider: some View {
@@ -144,6 +184,21 @@ struct HomeView: View {
             .fill(DS.Colors.divider)
             .frame(width: 1, height: 34)
             .padding(.top, DS.Space.xxs)
+    }
+
+    private func recentRow(_ plan: SavedPlan) -> some View {
+        let pace = plan.trainingType == .paceRun
+        let type = plan.trainingType.rawValue.localized
+        let used = plan.lastUsedAt.formatted(.dateTime.month(.defaultDigits).day().hour().minute().locale(displayLocale))
+        return entryRow(
+            icon: pace ? "figure.run" : "repeat",
+            title: plan.name.isEmpty ? type : plan.name,
+            subtitle: plan.name.isEmpty || plan.name == type ? used : type + " · " + used,
+            accent: pace ? DS.Colors.paceRunInk : DS.Colors.intervalInk,
+            accessibilityID: "home_recent_\(plan.trainingType.rawValue)",
+            destination: pace ? AnyView(PaceRunSetupView(recentPlanID: plan.id))
+                              : AnyView(IntervalTrainingSetupView(recentPlanID: plan.id))
+        )
     }
 
     // MARK: - Entries
@@ -154,7 +209,7 @@ struct HomeView: View {
                 icon: "figure.run",
                 title: "pace_run".localized,
                 subtitle: "pace_run_desc".localized,
-                accent: DS.Colors.paceRun,
+                accent: DS.Colors.paceRunInk,
                 accessibilityID: "pace_manage_button",
                 destination: AnyView(PaceRunSetupView())
             )
@@ -163,7 +218,7 @@ struct HomeView: View {
                 icon: "repeat",
                 title: "interval_training".localized,
                 subtitle: "interval_training_desc".localized,
-                accent: DS.Colors.interval,
+                accent: DS.Colors.intervalInk,
                 accessibilityID: "interval_manage_button",
                 destination: AnyView(IntervalTrainingSetupView())
             )
@@ -172,7 +227,7 @@ struct HomeView: View {
                 icon: "gauge.with.needle",
                 title: "model_400_title".localized,
                 subtitle: "model_400_home_desc".localized,
-                accent: DS.Colors.model400,
+                accent: DS.Colors.model400Ink,
                 accessibilityID: "model_400_open_button",
                 destination: AnyView(FourHundredModelGeneratorView())
             )
@@ -181,7 +236,7 @@ struct HomeView: View {
                 icon: "ruler",
                 title: "mini_hurdle_title".localized,
                 subtitle: "mini_hurdle_home_desc".localized,
-                accent: DS.Colors.miniHurdle,
+                accent: DS.Colors.miniHurdleInk,
                 accessibilityID: "mini_hurdle_open_button",
                 destination: AnyView(MiniHurdleSpacingView())
             )
@@ -196,7 +251,7 @@ struct HomeView: View {
                 icon: "stopwatch",
                 title: "field_test_title".localized,
                 subtitle: "field_test_home_desc".localized,
-                accent: DS.Colors.fieldTest,
+                accent: DS.Colors.fieldTestInk,
                 accessibilityID: "field_test_open_button",
                 destination: AnyView(FieldTestSetupView())
             )
@@ -205,7 +260,7 @@ struct HomeView: View {
                 icon: "bolt",
                 title: "hit_generator_title".localized,
                 subtitle: "hit_generator_home_desc".localized,
-                accent: DS.Colors.hit,
+                accent: DS.Colors.hitInk,
                 accessibilityID: "hit_generator_open_button",
                 destination: AnyView(HITGeneratorView())
             )
@@ -214,9 +269,18 @@ struct HomeView: View {
                 icon: "person.2",
                 title: "athlete_roster_title".localized,
                 subtitle: "athlete_roster_home_desc".localized,
-                accent: DS.Colors.athlete,
+                accent: DS.Colors.athleteInk,
                 accessibilityID: "athlete_roster_open_button",
                 destination: AnyView(AthleteRosterView())
+            )
+            rowDivider
+            entryRow(
+                icon: "list.clipboard",
+                title: "field_test_history_title".localized,
+                subtitle: "home_test_history_detail".localized,
+                accent: DS.Colors.fieldTestInk,
+                accessibilityID: "field_test_history_open_button",
+                destination: AnyView(FieldTestHistoryView())
             )
         }
     }
@@ -240,7 +304,7 @@ struct HomeView: View {
         Rectangle()
             .fill(DS.Colors.divider)
             .frame(height: 1)
-            .padding(.leading, 48)
+            .padding(.leading, 62)
     }
 
     private func entryRow(
@@ -253,22 +317,21 @@ struct HomeView: View {
     ) -> some View {
         NavigationLink(destination: destination) {
             HStack(spacing: DS.Space.md) {
-                DSLaneTick(color: accent)
-
                 Image(systemName: icon)
-                    .font(.system(size: icon == "ruler" ? 15 : 17, weight: .regular))
-                    .foregroundStyle(DS.Colors.textSecondary)
-                    .frame(width: 22, alignment: .center)
+                    .font(.system(size: icon == "ruler" ? 16 : 18, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .frame(width: 36, height: 36)
+                    .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
-                        .font(DS.Typo.rowTitle)
+                        .font(.body.weight(.semibold))
                         .foregroundStyle(DS.Colors.textPrimary)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(subtitle)
-                        .font(DS.Typo.rowDetail)
-                        .foregroundStyle(DS.Colors.textTertiary)
-                        .lineLimit(2)
+                        .font(.caption)
+                        .foregroundStyle(DS.Colors.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -279,8 +342,8 @@ struct HomeView: View {
                     .foregroundStyle(DS.Colors.textHint)
             }
             .padding(.horizontal, DS.Space.lg)
-            .padding(.vertical, DS.Space.sm + 2)
-            .frame(minHeight: 72)
+            .padding(.vertical, DS.Space.xs)
+            .modifier(TrainingMenuRowHeight())
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -318,12 +381,13 @@ struct HomeView: View {
                     .font(.system(size: 19, weight: .regular))
                     .foregroundStyle(active ? DS.Colors.textPrimary : DS.Colors.textTertiary)
                 Text(label)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(active ? DS.Colors.textPrimary : DS.Colors.textTertiary)
                 DSLaneRule(color: active ? DS.Colors.paceRun : Color.clear, width: 14)
                     .padding(.top, 1)
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
             .padding(.top, DS.Space.xxs)
         }
         .buttonStyle(.plain)
@@ -334,12 +398,13 @@ struct HomeView: View {
     // MARK: - Data
 
     private func refreshDashboard() {
+        recentPlans = Array(storage.loadPlans().prefix(2))
         let records = storage.loadTrainingRecords()
         let calendar = Calendar.current
         let week = calendar.dateInterval(of: .weekOfYear, for: Date())
         let inWeek = records.filter { week?.contains($0.startTime) ?? false }
         weekSessions = inWeek.count
-        weekSeconds = inWeek.reduce(0) { $0 + max(0, $1.endTime.timeIntervalSince($1.startTime)) }
+        weekSeconds = inWeek.reduce(0) { $0 + $1.duration }
         lastSessionDate = records.map(\.startTime).max()
     }
 
@@ -350,5 +415,18 @@ struct HomeView: View {
         let s = total % 60
         if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
         return String(format: "%02d:%02d", m, s)
+    }
+}
+
+
+private extension EnvironmentValues {
+    @Entry var wideTrainingMenu = false
+}
+
+private struct TrainingMenuRowHeight: ViewModifier {
+    @Environment(\.wideTrainingMenu) private var wide
+
+    func body(content: Content) -> some View {
+        content.frame(minHeight: wide ? 94 : 56)
     }
 }

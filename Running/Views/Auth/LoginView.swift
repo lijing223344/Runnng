@@ -15,10 +15,9 @@ struct LoginView: View {
             VStack(spacing: 0) {
                 DSModalHeader(
                     leadingTitle: "cancel".localized,
-                    leadingIdentifier: "login_cancel_button"
-                ) {
-                    dismiss()
-                }
+                    leadingIdentifier: "login_cancel_button",
+                    leadingAction: { dismiss() }
+                )
 
                 Spacer(minLength: 0)
 

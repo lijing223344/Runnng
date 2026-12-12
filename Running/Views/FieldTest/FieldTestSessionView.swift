@@ -5,6 +5,7 @@ import SwiftUI
 /// Owns the audio clock for one sitting and keeps the speaker awake for it.
 struct FieldTestSessionView: View {
     let launch: FieldTestSessionLaunch
+    let returnsToGenerator: Bool
     let onSave: ([FieldTestResult]) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -13,8 +14,9 @@ struct FieldTestSessionView: View {
     @State private var showsResults = false
     @State private var earlier: [FieldTestResult] = []
 
-    init(launch: FieldTestSessionLaunch, onSave: @escaping ([FieldTestResult]) -> Void) {
+    init(launch: FieldTestSessionLaunch, returnsToGenerator: Bool, onSave: @escaping ([FieldTestResult]) -> Void) {
         self.launch = launch
+        self.returnsToGenerator = returnsToGenerator
         self.onSave = onSave
         // Without audio the clock is all there is, so UI tests may run it fast.
         let scale = AppRuntimeConfiguration.shouldDisableAudio() ? AppRuntimeConfiguration.fieldTestTimeScale() : 1
@@ -23,6 +25,15 @@ struct FieldTestSessionView: View {
             test: .of(launch.kind), language: language, timeScale: scale,
             speaks: launch.speaks, sound: .shared
         ))
+    }
+
+    @State private var holdsAudio = false
+
+    private func releaseAudio() {
+        guard holdsAudio else { return }
+        holdsAudio = false
+        audio.stop()
+        SoundManager.shared.endTrainingRuntimeSupport()
     }
 
     private var results: [FieldTestResult] { model.board.results(date: model.startedAt) }
@@ -39,15 +50,19 @@ struct FieldTestSessionView: View {
                 .navigationDestination(isPresented: $showsResults) {
                     FieldTestResultsView(kind: launch.kind, date: model.startedAt, participants: model.athletes,
                                          results: results, unscored: unscored, earlier: earlier,
-                                         onSave: onSave, onClose: { dismiss() })
+                                         returnsToGenerator: returnsToGenerator, onSave: onSave, onClose: { dismiss() })
                 }
         }
-        .onAppear { SoundManager.shared.beginTrainingRuntimeSupport() }
         .onDisappear {
-            SoundManager.shared.endTrainingRuntimeSupport()
-            audio.stop()
+            releaseAudio()
+        }
+        .onChange(of: showsResults) { _, finished in
+            if finished { releaseAudio() }
         }
         .task {
+            guard !showsResults, !holdsAudio else { return }
+            holdsAudio = true
+            SoundManager.shared.beginTrainingRuntimeSupport()
             model.configure(protocol: audio.test, athletes: launch.athletes, beforeOut: launch.missesBeforeOut)
             earlier = StorageManager.shared.loadFieldTestResults()
             await audio.start()
@@ -112,15 +127,12 @@ struct FieldTestLiveView: View {
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
         .confirmationDialog("field_test_stop_title".localized, isPresented: $showsStopDialog, titleVisibility: .visible) {
-            Button("field_test_stop_score_rest".localized) {
-                let time = audio.currentTime
-                for athleteID in model.board.running { model.withdraw(athleteID, at: time) }
-                endSitting()
-            }
-            Button("field_test_stop_drop_rest".localized, role: .destructive) { endSitting() }
+            Button("field_test_stop_score_rest".localized) { endSitting() }
+            Button("field_test_stop_drop_rest".localized, role: .destructive) { endSitting(scoreRemaining: false) }
             Button("cancel".localized, role: .cancel) {}
         } message: {
-            Text("field_test_stop_message".localized(with: model.board.running.count))
+            Text(model.board.running.count == 1 ? "field_test_stop_one".localized
+                 : "field_test_stop_message".localized(with: model.board.running.count))
         }
         .onChange(of: audio.phase) { _, phase in
             if phase == .finished { endSitting() }
@@ -577,10 +589,10 @@ struct FieldTestLiveView: View {
         }
     }
 
-    private func endSitting() {
+    private func endSitting(scoreRemaining: Bool = true) {
         guard !model.isStopped else { return }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        model.finish(at: audio.currentTime)
+        model.finish(at: audio.currentTime, scoreRemaining: scoreRemaining)
         audio.stop()
         onOver()
     }

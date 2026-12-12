@@ -6,7 +6,8 @@ enum TrainingRecordFactory {
         userId: String,
         sessionStartedAt: Date?,
         endAt: Date = Date(),
-        completed: Bool
+        completed: Bool,
+        trainingSeconds: TimeInterval? = nil
     ) throws -> TrainingRecord {
         let snapshot = try JSONEncoder().encode(training)
         return TrainingRecord(
@@ -16,7 +17,8 @@ enum TrainingRecordFactory {
             configSnapshot: String(data: snapshot, encoding: .utf8) ?? "",
             startTime: sessionStartedAt ?? endAt.addingTimeInterval(-training.plannedSessionDuration()),
             endTime: endAt,
-            completed: completed
+            completed: completed,
+            trainingSeconds: trainingSeconds
         )
     }
 
@@ -25,7 +27,8 @@ enum TrainingRecordFactory {
         userId: String,
         sessionStartedAt: Date?,
         endAt: Date = Date(),
-        completed: Bool
+        completed: Bool,
+        trainingSeconds: TimeInterval? = nil
     ) throws -> TrainingRecord {
         let snapshot = try JSONEncoder().encode(training)
         return TrainingRecord(
@@ -35,7 +38,8 @@ enum TrainingRecordFactory {
             configSnapshot: String(data: snapshot, encoding: .utf8) ?? "",
             startTime: sessionStartedAt ?? endAt.addingTimeInterval(-training.plannedSessionDuration()),
             endTime: endAt,
-            completed: completed
+            completed: completed,
+            trainingSeconds: trainingSeconds
         )
     }
 }

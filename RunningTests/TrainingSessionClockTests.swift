@@ -4,6 +4,41 @@ import XCTest
 final class TrainingSessionClockTests: XCTestCase {
     private let start = Date(timeIntervalSinceReferenceDate: 1_000)
 
+    @MainActor
+    func testParallelPreviewIncludesEverySetAndOnlyTheRestsActuallyRun() {
+        let steps = [IntervalRepeatConfig(runTime: 15, restTime: 7.5), IntervalRepeatConfig(runTime: 10, restTime: 60)]
+        let groups = [IntervalGroup(runDistance: 50, setCount: 2, setRestTime: 20, customRepeats: steps),
+                      IntervalGroup(runDistance: 100, runTime: 20, repetitions: 1)]
+        let preview = TrainingPreview(intervals: groups, countdown: 3)
+        XCTAssertEqual(preview.metres, "100–200")
+        XCTAssertEqual(preview.repetitions, "1–4")
+        XCTAssertEqual(preview.seconds, 88)
+        XCTAssertEqual(preview.clock, "01:28")
+        let pace = PaceRunGroup(totalDistance: 250, setCount: 2, setRestTime: 6.5, customSegments: [
+            CustomSegment(distance: 100, time: 12, restAfter: 4), CustomSegment(distance: 150, time: 18, restAfter: 60)
+        ])
+        let split = TrainingPreview(pace: [pace], countdown: 5)
+        XCTAssertEqual(split.metres, "500")
+        XCTAssertEqual(split.clock, "01:19.5")
+    }
+
+    @MainActor
+    func testRecordKeepsWallDatesAndTrainingTimeAcrossSyncAndLegacyData() throws {
+        let end = start.addingTimeInterval(25.5)
+        let record = try TrainingRecordFactory.makeRecord(for: IntervalTraining(), userId: "",
+            sessionStartedAt: start, endAt: end, completed: true, trainingSeconds: 15)
+        let encoded = try JSONEncoder().encode(record)
+        let stored = try JSONDecoder().decode(TrainingRecord.self, from: encoded)
+        XCTAssertEqual(stored.startTime, start)
+        XCTAssertEqual(stored.endTime, end)
+        XCTAssertEqual(stored.duration, 15)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        legacy.removeValue(forKey: "trainingSeconds")
+        let old = try JSONDecoder().decode(TrainingRecord.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertEqual(old.duration, 25.5)
+        XCTAssertNil(old.trainingSeconds)
+    }
+
     func testMissedTicksConsumePreparationAndCarryTheWholeGapIntoTraining() {
         var clock = TrainingSessionClock(countdown: 3, at: start)
         XCTAssertEqual(clock.advance(to: start.addingTimeInterval(22), paused: false), .start(19))

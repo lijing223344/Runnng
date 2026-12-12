@@ -62,6 +62,11 @@ extension FieldTestKind {
 // MARK: - Figures
 
 nonisolated enum FieldTestLook {
+    @MainActor static func testBanner(_ test: String, count: Int) -> String {
+        let key = count == 1 ? "hit_from_test_banner_one" : "hit_from_test_banner"
+        return String(format: key.localized, test, count)
+    }
+
     /// "13.5", and "13" for a whole number.
     static func speed(_ kmh: Double) -> String {
         FieldTestSpeechText.speedText(kmh)
@@ -210,10 +215,10 @@ final class FieldTestSessionModel: ObservableObject {
         return board.undo()
     }
 
-    /// Scores everyone still going with what they have done and closes the sitting.
-    func finish(at time: TimeInterval) {
+    /// Only a natural finish or an explicit "score the rest" may award more results.
+    func finish(at time: TimeInterval, scoreRemaining: Bool = true) {
         guard !isStopped else { return }
-        board.finishAll(at: time)
+        if scoreRemaining { board.finishAll(at: time) }
         isStopped = true
     }
 

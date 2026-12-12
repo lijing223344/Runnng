@@ -10,6 +10,7 @@ struct PaceRunGroupState {
     var remainingTime: Double = 0
     var isPaused: Bool = false
     var isCompleted: Bool = false
+    var trainingSeconds: TimeInterval = 0
     var restKind: PaceRunRestKind? = nil
 
     func completedSteps(in group: PaceRunGroup) -> Double {
@@ -265,6 +266,7 @@ struct PaceRunMultiTrainingView: View {
             // Carry over overshoot across run/rest boundaries to keep wall-clock timing accurate.
             while remainingElapsed > epsilon && !groupStates[index].isCompleted {
                 let currentRemaining = max(0, groupStates[index].remainingTime)
+                groupStates[index].trainingSeconds += min(currentRemaining, remainingElapsed)
                 if currentRemaining > remainingElapsed + epsilon {
                     let previous = currentRemaining
                     let next = currentRemaining - remainingElapsed
@@ -472,7 +474,7 @@ struct PaceRunMultiTrainingView: View {
             final: liveActivityState(isComplete: allCompleted),
             keepVisibleFor: allCompleted ? 90 : 0
         )
-        if sessionStartedAt != nil {
+        if sessionStartedAt != nil, !isCountdown {
             saveTrainingRecord(completed: false)
         }
         dismiss()
@@ -494,7 +496,8 @@ struct PaceRunMultiTrainingView: View {
             userId: StorageManager.shared.currentUser?.id ?? "",
             sessionStartedAt: sessionStartedAt,
             endAt: endAt,
-            completed: completed
+            completed: completed,
+            trainingSeconds: groupStates.map(\.trainingSeconds).max()
         ) else { return }
         StorageManager.shared.addTrainingRecord(record)
     }

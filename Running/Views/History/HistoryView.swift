@@ -26,6 +26,7 @@ struct HistoryView: View {
         }
         .navigationTitle("training_history".localized)
         .onAppear { loadRecords() }
+        .onChange(of: storage.recordsRevision) { _, _ in loadRecords() }
         .alert("confirm_delete".localized, isPresented: $showDeleteAlert) {
             Button("cancel".localized, role: .cancel) {}
             Button("delete".localized, role: .destructive) { if let record = recordToDelete { deleteRecord(record) } }
@@ -169,7 +170,7 @@ struct RecordRow: View {
 
             Spacer(minLength: 0)
 
-            Text(formatElapsed(record.endTime.timeIntervalSince(record.startTime)))
+            Text(formatElapsed(record.duration))
                 .font(.system(size: 16, weight: .medium, design: .monospaced))
                 .monospacedDigit()
                 .foregroundStyle(DS.Colors.textPrimary)

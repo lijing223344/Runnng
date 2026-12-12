@@ -19,86 +19,39 @@ class PhoneConnectivityManager: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Unified Application Context (P0 fix)
-
-    /// Builds a merged applicationContext containing all sync data,
-    /// so that a single updateApplicationContext call carries everything.
-    private func sendUnifiedApplicationContext() {
-        guard WCSession.default.activationState == .activated else { return }
+    /// Keep the last context current even when a live message reaches the watch.
+    /// Otherwise relaunching offline can restore older plans or preferences.
+    private func sendUnifiedApplicationContext(immediate: [String: Any]? = nil, sendPlans: Bool = false) {
+        guard WCSession.isSupported(), WCSession.default.activationState == .activated else { return }
+        let session = WCSession.default
+        guard session.isPaired else { return }
         let context = WatchSyncPayloadBuilder.makeContext(
             plans: StorageManager.shared.loadPlans(),
             settings: StorageManager.shared.loadSettings()
         )
-
-        try? WCSession.default.updateApplicationContext(context)
+        try? session.updateApplicationContext(context)
+        guard session.isReachable else { return }
+        if sendPlans, let plans = context["plans"] as? Data {
+            session.sendMessage(["type": "sync_plans", "plans": plans], replyHandler: nil)
+        } else if let immediate {
+            session.sendMessage(immediate, replyHandler: nil)
+        }
     }
-
-    // MARK: - Send Plans to Watch
 
     func syncPlansToWatch() {
-        guard WCSession.default.activationState == .activated else { return }
-        let plans = StorageManager.shared.loadPlans()
-        guard let data = try? JSONEncoder().encode(plans) else { return }
-
-        // Always update applicationContext so Watch can read it even when not reachable
-        sendUnifiedApplicationContext()
-
-        // Also try direct message for immediate delivery
-        if WCSession.default.isReachable {
-            let message: [String: Any] = [
-                "type": "sync_plans",
-                "plans": data
-            ]
-            WCSession.default.sendMessage(message, replyHandler: nil, errorHandler: nil)
-        }
+        sendUnifiedApplicationContext(sendPlans: true)
     }
 
-    /// Sync language preference to Watch
     func syncLanguageToWatch(_ language: String) {
-        guard WCSession.default.activationState == .activated else { return }
-        let message: [String: Any] = [
-            "type": "sync_language",
-            "language": language
-        ]
-        if WCSession.default.isReachable {
-            WCSession.default.sendMessage(message, replyHandler: nil) { [weak self] _ in
-                self?.sendUnifiedApplicationContext()
-            }
-        } else {
-            sendUnifiedApplicationContext()
-        }
+        sendUnifiedApplicationContext(immediate: ["type": "sync_language", "language": language])
     }
 
-    /// Sync vibration preference to Watch
     func syncVibrationToWatch(_ enabled: Bool) {
-        guard WCSession.default.activationState == .activated else { return }
-        let message: [String: Any] = [
-            "type": "sync_vibration",
-            "vibrationEnabled": enabled
-        ]
-        if WCSession.default.isReachable {
-            WCSession.default.sendMessage(message, replyHandler: nil) { [weak self] _ in
-                self?.sendUnifiedApplicationContext()
-            }
-        } else {
-            sendUnifiedApplicationContext()
-        }
+        sendUnifiedApplicationContext(immediate: ["type": "sync_vibration", "vibrationEnabled": enabled])
     }
 
-    /// Sync sound volume preference to Watch
     func syncSoundVolumeToWatch(_ volume: Float) {
-        guard WCSession.default.activationState == .activated else { return }
-        let message: [String: Any] = [
-            "type": "sync_sound_volume",
-            "soundVolume": volume
-        ]
-        if WCSession.default.isReachable {
-            WCSession.default.sendMessage(message, replyHandler: nil) { [weak self] _ in
-                self?.sendUnifiedApplicationContext()
-            }
-        } else {
-            sendUnifiedApplicationContext()
-        }
+        sendUnifiedApplicationContext(immediate: ["type": "sync_sound_volume", "soundVolume": volume])
     }
 }
 
@@ -109,12 +62,23 @@ extension PhoneConnectivityManager: WCSessionDelegate {
         DispatchQueue.main.async {
             self.isWatchReachable = session.isReachable
             self.isPaired = session.isPaired
+            if activationState == .activated, session.isPaired {
+                self.sendUnifiedApplicationContext()
+            }
         }
     }
 
     func sessionDidBecomeInactive(_ session: WCSession) {}
     func sessionDidDeactivate(_ session: WCSession) {
         WCSession.default.activate()
+    }
+
+    func sessionWatchStateDidChange(_ session: WCSession) {
+        DispatchQueue.main.async {
+            self.isPaired = session.isPaired
+            self.isWatchReachable = session.isReachable
+            if session.isWatchAppInstalled { self.syncPlansToWatch() }
+        }
     }
 
     func sessionReachabilityDidChange(_ session: WCSession) {
@@ -135,14 +99,20 @@ extension PhoneConnectivityManager: WCSessionDelegate {
 
         switch type {
         case "request_plans":
-            let plans = StorageManager.shared.loadPlans()
+            let plans = WatchSyncPayloadBuilder.runnableOnWatch(StorageManager.shared.loadPlans())
             if let data = try? JSONEncoder().encode(plans) {
                 replyHandler(["plans": data])
             } else {
                 replyHandler(["error": "encode_failed"])
             }
+        case "training_record":
+            // A reachable watch uses the reply path. Acknowledge only after
+            // the same idempotent write used by background delivery.
+            DispatchQueue.main.async {
+                replyHandler(["status": self.storeTrainingRecord(message) ? "ok" : "invalid"])
+            }
         default:
-            replyHandler(["status": "ok"])
+            replyHandler(["error": "unknown"])
         }
     }
 
@@ -154,20 +124,23 @@ extension PhoneConnectivityManager: WCSessionDelegate {
         handleReceivedMessage(userInfo)
     }
 
+    @discardableResult
+    private func storeTrainingRecord(_ message: [String: Any]) -> Bool {
+        guard let data = message["data"] as? Data,
+              let record = try? JSONDecoder().decode(TrainingRecord.self, from: data) else { return false }
+        let storage = StorageManager.shared
+        if !storage.loadTrainingRecords().contains(where: { $0.id == record.id }) {
+            storage.addTrainingRecord(record)
+        }
+        return true
+    }
+
     private func handleReceivedMessage(_ message: [String: Any]) {
         guard let type = message["type"] as? String else { return }
 
         switch type {
         case "training_record":
-            guard let data = message["data"] as? Data,
-                  let record = try? JSONDecoder().decode(TrainingRecord.self, from: data) else { return }
-            DispatchQueue.main.async {
-                var records = StorageManager.shared.loadTrainingRecords()
-                // P2 fix: deduplicate by record id
-                guard !records.contains(where: { $0.id == record.id }) else { return }
-                records.insert(record, at: 0)
-                StorageManager.shared.saveTrainingRecords(records)
-            }
+            DispatchQueue.main.async { self.storeTrainingRecord(message) }
 
         case "plan_used":
             guard let idString = message["planId"] as? String,

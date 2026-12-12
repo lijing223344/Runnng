@@ -19,6 +19,7 @@ class StorageManager: ObservableObject {
     private init() {
         observeCloudChanges()
     }
+    @Published private(set) var recordsRevision = 0
     @Published var currentUser: User?
     @Published var isLoggedIn: Bool = false
     @Published var isGuest: Bool = false
@@ -236,6 +237,7 @@ class StorageManager: ObservableObject {
         let key = scopedKey(Keys.trainingRecords)
         if let data = try? JSONEncoder().encode(records) {
             defaults.set(data, forKey: key)
+            recordsRevision &+= 1
             if shouldSyncToCloud {
                 sync.push(key: key, data: data)
             }
@@ -366,6 +368,21 @@ class StorageManager: ObservableObject {
     func deletePlan(_ plan: SavedPlan) { var plans = loadPlans(); plans.removeAll { $0.id == plan.id }; savePlans(plans) }
     func updatePlan(_ plan: SavedPlan) { var plans = loadPlans(); if let idx = plans.firstIndex(where: { $0.id == plan.id }) { plans[idx] = plan }; savePlans(plans) }
 
+    // Regenerating the same session assigns new IDs to the plan, groups
+    // and custom steps. Keep all coaching inputs, including order and names.
+    private static func planContent(_ data: Data) -> Data {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["groups"] is [[String: Any]] else { return data }
+        func content(_ value: Any) -> Any {
+            if let fields = value as? [String: Any] {
+                return fields.filter { !["id", "createdAt", "updatedAt"].contains($0.key) }.mapValues(content)
+            }
+            if let list = value as? [Any] { return list.map(content) }
+            return value
+        }
+        return (try? JSONSerialization.data(withJSONObject: content(object), options: .sortedKeys)) ?? data
+    }
+
     @discardableResult
     func upsertPlan(
         name: String,
@@ -374,7 +391,10 @@ class StorageManager: ObservableObject {
         lastUsedAt: Date = Date()
     ) -> SavedPlan {
         var plans = loadPlans()
-        if let idx = plans.firstIndex(where: { $0.trainingType == trainingType && $0.configData == configData }) {
+        let content = Self.planContent(configData)
+        if let idx = plans.firstIndex(where: {
+            $0.trainingType == trainingType && ($0.configData == configData || Self.planContent($0.configData) == content)
+        }) {
             plans[idx].name = name
             plans[idx].updatedAt = lastUsedAt
             plans[idx].lastUsedAt = lastUsedAt
@@ -559,8 +579,15 @@ class StorageManager: ObservableObject {
     }
 
     func deleteFieldTestResults(_ ids: [UUID]) {
-        let remaining = loadFieldTestResults().filter { !ids.contains($0.id) }
+        let deleting = Set(ids)
+        let results = loadFieldTestResults()
+        let removed = results.filter { deleting.contains($0.id) }
+        guard !removed.isEmpty else { return }
+        let remaining = results.filter { !deleting.contains($0.id) }
+        let athletes = loadAthletes()
+        let restored = FieldTestMarker.removing(removed, keeping: remaining, from: athletes)
         saveFieldTestResults(remaining)
+        if restored != athletes { saveAthletes(restored) }
     }
 
     // MARK: - Field test setup

@@ -262,6 +262,8 @@ struct DSModalHeader: View {
                         Text(leadingTitle)
                             .font(.system(size: 15))
                             .foregroundStyle(DS.Colors.textSecondary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier(leadingIdentifier)
@@ -274,6 +276,8 @@ struct DSModalHeader: View {
                         Text(trailingTitle)
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(trailingDisabled ? DS.Colors.textTertiary : DS.Colors.textPrimary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(trailingDisabled)

@@ -1,22 +1,12 @@
 import SwiftUI
 
-private enum IntervalPlanLimits {
-    static let maxCountdown = 60
-    static let maxSetCount = 200
-    static let maxRepetitions = 300
-    static let maxCustomRepeats = 300
-    static let maxRunDistance = 100_000
-    static let maxRunTimeSeconds = 24 * 60 * 60
-    static let maxRestTimeSeconds = 24 * 60 * 60
-    static let maxSetRestSeconds: Double = 3_600
-}
-
 // MARK: - Setup View
 
 struct IntervalTrainingSetupView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var localization = LocalizationManager.shared
     let isQuickStart: Bool
+    let recentPlanID: UUID?
     @State private var training = IntervalTraining()
     @State private var editingGroup: IntervalGroup?
     @State private var trainingToStart: IntervalTraining?
@@ -40,7 +30,8 @@ struct IntervalTrainingSetupView: View {
     private var selectedHistoryPlans: [SavedPlan] {
         historyPlans.filter { selectedHistoryPlanIDs.contains($0.id) }
     }
-    init(isQuickStart: Bool = false) {
+    init(isQuickStart: Bool = false, recentPlanID: UUID? = nil) {
+        self.recentPlanID = recentPlanID
         self.isQuickStart = isQuickStart
     }
 
@@ -134,7 +125,11 @@ struct IntervalTrainingSetupView: View {
                 initializeQuickStartTrainingIfNeeded()
             }
             syncSelectedGroups(selectFirstIfEmpty: true)
-            refreshHistoryPlans(selectFirstIfNeeded: true)
+            refreshHistoryPlans(selectFirstIfNeeded: recentPlanID == nil)
+            if let recentPlanID, historyPlans.contains(where: { $0.id == recentPlanID }) {
+                selectedHistoryPlanIDs = [recentPlanID]
+                activeTab = .history
+            }
         }
         .onChange(of: training.countdownSeconds) { _, _ in
             persistTraining()
@@ -242,8 +237,7 @@ struct IntervalTrainingSetupView: View {
         let isSelected = selectedHistoryPlanIDs.contains(plan.id)
         let decoded = decodeIntervalPlan(plan)
         let groupCount = decoded?.groups.count ?? 0
-        let totalReps = decoded?.groups.reduce(0) { $0 + max(1, $1.effectiveRepetitions) } ?? 0
-        let plannedDuration = decoded?.plannedSessionDuration() ?? 0
+        let preview = TrainingPreview(intervals: decoded?.groups ?? [], countdown: training.countdownSeconds)
         let accentColor = Color(hex: decoded?.groups.first?.colorHex ?? "") ?? .orange
         let title = decoded.map { inferredPlanName(groups: $0.groups) } ?? plan.name
         return Button {
@@ -277,8 +271,8 @@ struct IntervalTrainingSetupView: View {
                     }
 
                     HStack(spacing: 10) {
-                        StatChip(icon: "repeat", value: "\(totalReps)\("repetitions".localized)")
-                        StatChip(icon: "clock", value: formatDuration(plannedDuration))
+                        StatChip(icon: "repeat", value: "\(preview.repetitions)\("repetitions".localized)")
+                        StatChip(icon: "clock", value: preview.clock)
                         StatChip(icon: "square.stack.3d.up", value: "\(groupCount)\("groups".localized)")
                     }
                 }
@@ -387,19 +381,12 @@ struct IntervalTrainingSetupView: View {
     }
 
     private var sessionSummary: String {
-        if isHistoryTab {
-            let count = selectedHistoryPlanIDs.count
-            return count > 0 ? "\(count)\("groups".localized)" : ""
-        }
-        let groups = training.groups.filter { selectedGroupIDs.contains($0.id) }
+        let groups = isHistoryTab
+            ? selectedHistoryPlans.compactMap(decodeIntervalPlan).flatMap(\.groups)
+            : training.groups.filter { selectedGroupIDs.contains($0.id) }
         guard !groups.isEmpty else { return "" }
-        let distance: Int = groups.reduce(0) { (sum: Int, group: IntervalGroup) -> Int in
-            sum + group.runDistance * group.effectiveRepetitions
-        }
-        let seconds: Double = groups.reduce(0.0) { (sum: Double, group: IntervalGroup) -> Double in
-            sum + Double(group.runTime + group.restTime) * Double(group.effectiveRepetitions)
-        }
-        return "\(groups.count)\("groups".localized) · \(distance)\("unit_meter_short".localized) · \(formatDuration(seconds))"
+        let preview = TrainingPreview(intervals: groups, countdown: training.countdownSeconds)
+        return "\(groups.count)\("groups".localized) · \(preview.metres)\("unit_meter_short".localized) · \(preview.clock)"
     }
 
     private func addGroup() {
@@ -529,16 +516,6 @@ struct IntervalTrainingSetupView: View {
         return normalizedTraining(decoded)
     }
 
-    private func formatDuration(_ totalSeconds: Double) -> String {
-        let safe = max(0, Int(totalSeconds.rounded()))
-        let h = safe / 3600
-        let m = (safe % 3600) / 60
-        let s = safe % 60
-        if h > 0 {
-            return String(format: "%d:%02d:%02d", h, m, s)
-        }
-        return String(format: "%02d:%02d", m, s)
-    }
 
     private func duplicateGroup(_ group: IntervalGroup) {
         var copied = group

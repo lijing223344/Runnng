@@ -13,6 +13,18 @@ final class FieldTestSessionModelTests: XCTestCase {
         return model
     }
 
+    func testEndingWithoutScoringOnlyKeepsTheAthletesAlreadyOut() {
+        for scoreRemaining in [false, true] {
+            let model = makeModel([Athlete(id: a, name: "甲"), Athlete(id: b, name: "乙")])
+            XCTAssertTrue(model.withdraw(a, at: 57.5))
+            model.finish(at: 79, scoreRemaining: scoreRemaining)
+            model.finish(at: 85) // A late audio completion must not overwrite this choice.
+            let results = model.board.results(date: start)
+            XCTAssertEqual(Set(results.map(\.athleteID)), scoreRemaining ? [a, b] : [a])
+            XCTAssertTrue(model.isStopped)
+        }
+    }
+
     func testABounceIsNotTheTapThatEndsThem() {
         let model = makeModel([Athlete(id: a, name: "甲"), Athlete(id: b, name: "乙")])
 
@@ -37,7 +49,7 @@ final class FieldTestSessionModelTests: XCTestCase {
     func testTheSecondTapWithNothingCleanToScoreSaysSoAndKeepsThemIn() {
         let model = makeModel([Athlete(id: a, name: "甲")])
 
-        model.miss(a, at: 16.0, now: start)
+        _ = model.miss(a, at: 16.0, now: start)
         XCTAssertEqual(model.miss(a, at: 17.0, now: start.addingTimeInterval(1.0)), .ignored)
 
         XCTAssertEqual(model.board.running, [a])

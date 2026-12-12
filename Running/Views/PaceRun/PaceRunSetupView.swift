@@ -1,22 +1,12 @@
 import SwiftUI
 
-private enum PacePlanLimits {
-    static let maxCountdown = 60
-    static let maxSetCount = 200
-    static let maxTotalDistance = 100_000
-    static let maxSegmentDistance = 5_000
-    static let maxCustomSegments = 200
-    static let maxSetRestSeconds: Double = 3_600
-    static let maxTotalTimeSeconds: Double = 24 * 60 * 60
-    static let minSegmentTimeSeconds: Double = 0.1
-}
-
 // MARK: - Setup View
 
 struct PaceRunSetupView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var localization = LocalizationManager.shared
     let isQuickStart: Bool
+    let recentPlanID: UUID?
     let seedTraining: PaceRunTraining?
     @State private var training = PaceRunTraining()
     @State private var editingGroup: PaceRunGroup?
@@ -40,7 +30,8 @@ struct PaceRunSetupView: View {
     private var selectedHistoryPlans: [SavedPlan] {
         historyPlans.filter { selectedHistoryPlanIDs.contains($0.id) }
     }
-    init(isQuickStart: Bool = false, seedTraining: PaceRunTraining? = nil) {
+    init(isQuickStart: Bool = false, seedTraining: PaceRunTraining? = nil, recentPlanID: UUID? = nil) {
+        self.recentPlanID = recentPlanID
         self.isQuickStart = isQuickStart
         self.seedTraining = seedTraining
     }
@@ -126,7 +117,11 @@ struct PaceRunSetupView: View {
                 initializeQuickStartTrainingIfNeeded()
             }
             syncSelectedGroups(selectFirstIfEmpty: true)
-            refreshHistoryPlans(selectFirstIfNeeded: true)
+            refreshHistoryPlans(selectFirstIfNeeded: recentPlanID == nil)
+            if let recentPlanID, historyPlans.contains(where: { $0.id == recentPlanID }) {
+                selectedHistoryPlanIDs = [recentPlanID]
+                activeTab = .history
+            }
         }
         .onChange(of: training.countdownSeconds) { _, _ in
             persistTraining()
@@ -234,8 +229,7 @@ struct PaceRunSetupView: View {
         let isSelected = selectedHistoryPlanIDs.contains(plan.id)
         let decoded = decodePacePlan(plan)
         let groupCount = decoded?.groups.count ?? 0
-        let totalDistance = decoded?.groups.reduce(0) { $0 + max(0, $1.totalDistance) } ?? 0
-        let plannedDuration = decoded?.plannedSessionDuration() ?? 0
+        let preview = TrainingPreview(pace: decoded?.groups ?? [], countdown: training.countdownSeconds)
         let title = decoded.map { inferredPlanName(groups: $0.groups) } ?? plan.name
         return Button {
             if isSelected {
@@ -264,8 +258,8 @@ struct PaceRunSetupView: View {
                     }
 
                     HStack(spacing: DS.Space.md) {
-                        StatChip(icon: "arrow.right", value: "\(totalDistance)\("unit_meter_short".localized)")
-                        StatChip(icon: "clock", value: formatDuration(plannedDuration))
+                        StatChip(icon: "arrow.right", value: "\(preview.metres)\("unit_meter_short".localized)")
+                        StatChip(icon: "clock", value: preview.clock)
                         StatChip(icon: "square.stack.3d.up", value: "\(groupCount)\("groups".localized)")
                     }
                 }
@@ -351,15 +345,12 @@ struct PaceRunSetupView: View {
     }
 
     private var sessionSummary: String {
-        if isHistoryTab {
-            let count = selectedHistoryPlanIDs.count
-            return count > 0 ? "\(count)\("groups".localized)" : ""
-        }
-        let groups = training.groups.filter { selectedGroupIDs.contains($0.id) }
+        let groups = isHistoryTab
+            ? selectedHistoryPlans.compactMap(decodePacePlan).flatMap(\.groups)
+            : training.groups.filter { selectedGroupIDs.contains($0.id) }
         guard !groups.isEmpty else { return "" }
-        let distance = groups.reduce(0) { $0 + $1.totalDistance }
-        let seconds = groups.reduce(0.0) { $0 + $1.totalTime }
-        return "\(groups.count)\("groups".localized) · \(distance)\("unit_meter_short".localized) · \(formatDuration(seconds))"
+        let preview = TrainingPreview(pace: groups, countdown: training.countdownSeconds)
+        return "\(groups.count)\("groups".localized) · \(preview.metres)\("unit_meter_short".localized) · \(preview.clock)"
     }
 
     private func addGroup() {
@@ -490,16 +481,6 @@ struct PaceRunSetupView: View {
         return normalizedTraining(decoded)
     }
 
-    private func formatDuration(_ totalSeconds: Double) -> String {
-        let safe = max(0, Int(totalSeconds.rounded()))
-        let h = safe / 3600
-        let m = (safe % 3600) / 60
-        let s = safe % 60
-        if h > 0 {
-            return String(format: "%d:%02d:%02d", h, m, s)
-        }
-        return String(format: "%02d:%02d", m, s)
-    }
 
     private func duplicateGroup(_ group: PaceRunGroup) {
         var copied = group

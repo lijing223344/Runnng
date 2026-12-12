@@ -307,13 +307,37 @@ nonisolated enum FieldTestMarker {
         }
     }
 
+    /// Only undo the value written by this test. A later edit, the other
+    /// marker and a speed cleared by the coach must all survive deletion.
+    static func removing(_ removed: [FieldTestResult], keeping remaining: [FieldTestResult],
+                         from athletes: [Athlete]) -> [Athlete] {
+        let deleted = Dictionary(grouping: removed, by: \.athleteID)
+        let kept = Dictionary(grouping: remaining, by: \.athleteID)
+        return athletes.map { athlete in
+            guard let results = deleted[athlete.id] else { return athlete }
+            var updated = athlete
+            for result in results {
+                guard let marker = result.kind.family.measuredSpeed,
+                      let speed = result.score.finalSpeedKmh, speed > 0,
+                      updated.testedAt(marker) == result.date,
+                      updated.speed(marker) == speed / 3.6 else { continue }
+                let previous = kept[athlete.id]?.filter {
+                    $0.kind.family.measuredSpeed == marker && ($0.score.finalSpeedKmh ?? 0) > 0
+                }.max { ($0.date, $0.createdAt) < ($1.date, $1.createdAt) }
+                updated = updated.measuring(marker, previous?.score.finalSpeedKmh.map { $0 / 3.6 },
+                                            at: previous?.date ?? result.date)
+            }
+            return updated
+        }
+    }
+
     /// Marks every athlete with what the sittings measured, oldest first so the
     /// newest wins: the beep test's last level is the MAS, the 30-15's is the
     /// VIFT, each stamped with the day it was measured. A Yo-Yo changes nothing
     /// — it is a test of its own, not a speed.
     static func applying(_ results: [FieldTestResult], to athletes: [Athlete]) -> [Athlete] {
         var measured: [UUID: (mas: (speed: Double, date: Date)?, vift: (speed: Double, date: Date)?)] = [:]
-        for result in results.sorted(by: { $0.date < $1.date }) {
+        for result in results.sorted(by: { ($0.date, $0.createdAt) < ($1.date, $1.createdAt) }) {
             guard let speedKmh = result.score.finalSpeedKmh, speedKmh > 0 else { continue }
             var marks = measured[result.athleteID] ?? (nil, nil)
             switch result.kind.family {
@@ -333,6 +357,16 @@ nonisolated enum FieldTestMarker {
             if let mas = marks.mas, mas.date >= athlete.masTestedAt ?? .distantPast { updated = updated.measuring(.mas, mas.speed, at: mas.date) }
             if let vift = marks.vift, vift.date >= athlete.viftTestedAt ?? .distantPast { updated = updated.measuring(.vift, vift.speed, at: vift.date) }
             return updated
+        }
+    }
+}
+
+extension FieldTestFamily {
+    nonisolated var measuredSpeed: HITMarker? {
+        switch self {
+        case .shuttleBeep: .mas
+        case .intermittentFitness: .vift
+        case .yoyo: nil
         }
     }
 }

@@ -7,6 +7,12 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		83BCF3C9A0BD433E8A040A02 /* WatchTrainingTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83BCF3C9A0BD433E8A040A00 /* WatchTrainingTimeline.swift */; };
+		83BCF3C9A0BD433E8A040B02 /* TrainingPlanRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83BCF3C9A0BD433E8A040B00 /* TrainingPlanRules.swift */; };
+		83BCF3C9A0BD433E8A040C02 /* TrainingRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83BCF3C9A0BD433E8A040C00 /* TrainingRecord.swift */; };
+		83BCF3C9A0BD433E8A040A01 /* WatchTrainingTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83BCF3C9A0BD433E8A040A00 /* WatchTrainingTimeline.swift */; };
+		83BCF3C9A0BD433E8A040B01 /* TrainingPlanRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83BCF3C9A0BD433E8A040B00 /* TrainingPlanRules.swift */; };
+		83BCF3C9A0BD433E8A040C01 /* TrainingRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83BCF3C9A0BD433E8A040C00 /* TrainingRecord.swift */; };
 		6CE6560BC47C41B1DD5E56A2 /* TrainingActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 104583329FA90F6DF8C49635 /* TrainingActivityAttributes.swift */; };
 		89180595B88935CB91DE4DAF /* TrainingActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 104583329FA90F6DF8C49635 /* TrainingActivityAttributes.swift */; };
 		924D01F2580447FC220E6848 /* RunningLiveActivity.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = E9C2E510252FAD4115D49685 /* RunningLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -91,6 +97,9 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		83BCF3C9A0BD433E8A040A00 /* WatchTrainingTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchTrainingTimeline.swift; sourceTree = "<group>"; };
+		83BCF3C9A0BD433E8A040B00 /* TrainingPlanRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrainingPlanRules.swift; sourceTree = "<group>"; };
+		83BCF3C9A0BD433E8A040C00 /* TrainingRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrainingRecord.swift; sourceTree = "<group>"; };
 		104583329FA90F6DF8C49635 /* TrainingActivityAttributes.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TrainingActivityAttributes.swift; sourceTree = "<group>"; };
 		532511FEC6BAE3B3F46833DC /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
 		A2CEE8C0F1E86260E46804AE /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -187,6 +196,9 @@
 		CCCB6DD7089782E6BF3C89C5 /* Shared */ = {
 			isa = PBXGroup;
 			children = (
+				83BCF3C9A0BD433E8A040A00 /* WatchTrainingTimeline.swift */,
+				83BCF3C9A0BD433E8A040B00 /* TrainingPlanRules.swift */,
+				83BCF3C9A0BD433E8A040C00 /* TrainingRecord.swift */,
 				104583329FA90F6DF8C49635 /* TrainingActivityAttributes.swift */,
 			);
 			name = Shared;
@@ -464,6 +476,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				83BCF3C9A0BD433E8A040A01 /* WatchTrainingTimeline.swift in Sources */,
+				83BCF3C9A0BD433E8A040B01 /* TrainingPlanRules.swift in Sources */,
+				83BCF3C9A0BD433E8A040C01 /* TrainingRecord.swift in Sources */,
 				6CE6560BC47C41B1DD5E56A2 /* TrainingActivityAttributes.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -472,6 +487,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				83BCF3C9A0BD433E8A040A02 /* WatchTrainingTimeline.swift in Sources */,
+				83BCF3C9A0BD433E8A040B02 /* TrainingPlanRules.swift in Sources */,
+				83BCF3C9A0BD433E8A040C02 /* TrainingRecord.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

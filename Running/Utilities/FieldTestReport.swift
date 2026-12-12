@@ -13,7 +13,8 @@ nonisolated enum FieldTestReport {
         /// Best first.
         var results: [FieldTestResult]
 
-        var id: String { kind.rawValue + "@" + String(day.timeIntervalSince1970) }
+        var startedAt: Date { results.first?.date ?? day }
+        var id: String { kind.rawValue + "@" + String(startedAt.timeIntervalSince1970) }
 
         var best: FieldTestResult? { results.first }
     }
@@ -21,9 +22,12 @@ nonisolated enum FieldTestReport {
     /// `athletes` only settles ties (see `ranked`); a result whose athlete is
     /// gone from the roster still lands, after the rest.
     static func sessions(from results: [FieldTestResult], athletes: [Athlete] = [],
-                         calendar: Calendar = .current) -> [Session] {
+                         calendar: Calendar = .current, separateSittings: Bool = false) -> [Session] {
+        // Keep the day aggregate for reports. History actions apply to exactly
+        // one start time, even if the same test was repeated that afternoon.
         let grouped = Dictionary(grouping: results) { result in
-            result.kind.rawValue + "@" + String(calendar.startOfDay(for: result.date).timeIntervalSince1970)
+            let key = separateSittings ? result.date : calendar.startOfDay(for: result.date)
+            return result.kind.rawValue + "@" + String(key.timeIntervalSince1970)
         }
         let order = Athlete.inTileOrder(athletes).map(\.id)
         return grouped.values.compactMap { group -> Session? in
@@ -31,7 +35,8 @@ nonisolated enum FieldTestReport {
             return Session(kind: kind, day: day, results: ranked(group, order: order))
         }
         .sorted { lhs, rhs in
-            lhs.day == rhs.day ? lhs.kind.rawValue < rhs.kind.rawValue : lhs.day > rhs.day
+            if separateSittings && lhs.startedAt != rhs.startedAt { return lhs.startedAt > rhs.startedAt }
+            return lhs.day == rhs.day ? lhs.kind.rawValue < rhs.kind.rawValue : lhs.day > rhs.day
         }
     }
 

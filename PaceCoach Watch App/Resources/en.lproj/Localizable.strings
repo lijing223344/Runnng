@@ -223,7 +223,7 @@
 "model_400_feature_metrics" = "Key Metrics";
 
 /* Watch-specific strings */
-"watch_no_plans" = "No plans synced.\nOpen PaceCoach on iPhone to sync.";
+"watch_no_plans" = "No saved plans";
 "watch_sync" = "Sync";
 "watch_start" = "Start";
 "watch_running" = "Running";
@@ -238,3 +238,14 @@
 "watch_done" = "Done";
 "groups_count" = "groups";
 "reps_short" = "reps";
+"watch_choose_group" = "Choose your group";
+"watch_no_health" = "Background timing unavailable";
+"watch_health_detail" = "Allow workouts in Health to keep timing with your wrist down. You can still use the timer on screen.";
+"watch_foreground" = "Use on screen";
+"watch_foreground_label" = "Screen only";
+"watch_invalid_plan" = "Plan unavailable. Sync again from iPhone.";
+"watch_set_rest" = "Set recovery";
+"watch_sync_offline" = "Open PaceCoach on iPhone to sync.";
+"watch_type" = "Workout";
+"watch_repeat_count" = "Repetitions";
+"watch_segment_count" = "Segments";

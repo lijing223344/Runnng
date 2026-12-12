@@ -314,7 +314,9 @@ nonisolated enum HITEngine {
                                 startLoss: Double, turnLoss: Double) -> Int {
         let count = Double(max(1, shuttles))
         let running = workSeconds - max(0, startLoss) - (count - 1) * max(0, turnLoss)
-        return Int((max(0, running) * max(0, velocity) / count).rounded())
+        let metres = (max(0, running) * max(0, velocity) / count).rounded()
+        guard let value = Int(exactly: metres), value <= IntervalPlanLimits.maxRunDistance / max(1, shuttles) else { return 0 }
+        return value
     }
 
     /// Plans every athlete who has what the method needs; the others come back ungrouped.
@@ -342,7 +344,7 @@ nonisolated enum HITEngine {
     }
 
     static func groups(for plans: [HITAthletePlan], allowedDiff: Double) -> [HITGroup] {
-        guard let top = plans.map(\.distance).max(), let bottom = plans.map(\.distance).min() else { return [] }
+        guard let top = plans.map(\.distance).max(), let bottom = plans.map(\.distance).min(), bottom > 0 else { return [] }
         let count = groupCount(maxDistance: Double(top), minDistance: Double(bottom), allowedDiff: allowedDiff)
         let width = Double(top - bottom) / Double(count)
         var groups: [HITGroup] = []
@@ -461,9 +463,10 @@ enum HITPlanBuilder {
 
     /// "15:15" for seconds, "1:00 / 2:00" once minutes are involved.
     static func workRestLabel(workSeconds: Double, restSeconds: Double) -> String {
-        let work = Int(workSeconds.rounded()), rest = Int(restSeconds.rounded())
-        if work < 60, rest < 60 { return String(format: "%d:%02d", work, rest) }
-        return String(format: "%d:%02d / %d:%02d", work / 60, work % 60, rest / 60, rest % 60)
+        if workSeconds < 60, restSeconds < 60 {
+            return number(workSeconds) + ":" + (restSeconds < 10 ? "0" : "") + number(restSeconds)
+        }
+        return clock(workSeconds) + " / " + clock(restSeconds)
     }
 
     static func trainingName(for template: HITTemplate, restSeconds: Double) -> String {
@@ -472,13 +475,15 @@ enum HITPlanBuilder {
 
     /// A speed or a percentage the way it is printed: 102.5, never 102.50 or 95.0.
     static func number(_ value: Double) -> String {
-        value.truncatingRemainder(dividingBy: 1) == 0 ? String(Int(value)) : String(value)
+        Int(exactly: value).map(String.init) ?? String(value)
     }
 
     /// "1:35" for a length of time.
     static func clock(_ seconds: Double) -> String {
-        let total = Int(seconds.rounded())
-        return String(format: "%d:%02d", total / 60, total % 60)
+        guard let hundredths = Int(exactly: (seconds * 100).rounded()), hundredths >= 0 else { return "—" }
+        let rest = hundredths % 100
+        let fraction = rest == 0 ? "" : rest % 10 == 0 ? ".\(rest / 10)" : String(format: ".%02d", rest)
+        return String(format: "%d:%02d", hundredths / 6000, hundredths / 100 % 60) + fraction
     }
 
     /// The workbook's shorthand in the coach's language: "10-15 x 1min", "2-6sets",
@@ -513,6 +518,12 @@ enum HITPlanBuilder {
                        reps: Int, sets: Int, setRestSeconds: Double, restSeconds: Double, shuttles: Int) -> [IntervalGroup] {
         lanes.enumerated().map { index, lane in
             let perShuttle = lane.target
+            // The legacy uniform fields store whole seconds. The existing
+            // per-rep format preserves half seconds through save and replay.
+            let fractional = restSeconds != restSeconds.rounded() || template.workSeconds != template.workSeconds.rounded()
+            let steps = fractional ? (0..<max(1, reps)).map { _ in
+                IntervalRepeatConfig(runTime: template.workSeconds, restTime: restSeconds)
+            } : nil
             return IntervalGroup(
                 name: String(format: "hit_lane_name".localized, lane.letter),
                 colorHex: GroupColor.allCases[index % GroupColor.allCases.count].rawValue,
@@ -523,6 +534,7 @@ enum HITPlanBuilder {
                 setCount: max(1, sets),
                 setRestTime: max(0, setRestSeconds),
                 sortOrder: index,
+                customRepeats: steps,
                 athletes: lane.members.compactMap { names[$0.athleteID] },
                 shuttleLength: shuttles > 1 ? perShuttle : nil,
                 shuttleCount: shuttles > 1 ? shuttles : nil

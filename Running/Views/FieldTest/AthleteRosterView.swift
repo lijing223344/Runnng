@@ -287,6 +287,26 @@ struct AthleteDetailView: View {
                     VStack(alignment: .leading, spacing: DS.Space.lg) {
                         header(athlete)
                         markersCard(athlete)
+                        HStack(spacing: DS.Space.md) {
+                            NavigationLink {
+                                FieldTestSetupView(only: [athlete.id])
+                            } label: {
+                                Label("field_test_title".localized, systemImage: "stopwatch")
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .tint(DS.Colors.fieldTestInk)
+                            .accessibilityIdentifier("athlete_start_test")
+                            NavigationLink {
+                                HITGeneratorView(preselected: [athlete.id])
+                            } label: {
+                                Label("field_test_plan_hit".localized, systemImage: "bolt")
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .tint(DS.Colors.hitInk)
+                            .accessibilityIdentifier("athlete_plan_hit")
+                        }
+                        .buttonStyle(.bordered)
+                        .font(.subheadline.weight(.semibold))
                         if results.isEmpty {
                             noResults
                         } else {
@@ -545,7 +565,7 @@ struct AthleteEditorSheet: View {
 
     /// The speed in a field, or nil when it is blank or not a number.
     private nonisolated static func speed(in field: String) -> Double? {
-        guard let value = Double(Athlete.trimmed(field)), value > 0 else { return nil }
+        guard let value = Double(Athlete.trimmed(field).replacingOccurrences(of: ",", with: ".")), value.isFinite, value > 0 else { return nil }
         return value
     }
 
@@ -559,7 +579,10 @@ struct AthleteEditorSheet: View {
     }
 
     private var canSave: Bool {
-        isAdding ? !parsed.athletes.isEmpty : !Athlete.trimmed(name).isEmpty
+        if isAdding { return !parsed.athletes.isEmpty }
+        return !Athlete.trimmed(name).isEmpty && [masText, mssText, viftText].allSatisfy {
+            Athlete.trimmed($0).isEmpty || Self.speed(in: $0) != nil
+        }
     }
 
     var body: some View {
@@ -779,17 +802,18 @@ struct AthleteEditorSheet: View {
                 StorageManager.shared.upsertAthlete(athlete)
             }
         } else if case .edit(let athlete) = mode {
-            // A speed that changed was measured now; one left as it was keeps its day.
-            func measured(_ marker: HITMarker, _ text: String) -> Date? {
-                Self.speed(in: text) == athlete.speed(marker) ? athlete.testedAt(marker) : Date()
+            // Display values are rounded. Renaming an athlete must never round
+            // a test measurement in storage or change its test date.
+            var updated = athlete
+            updated.name = name
+            updated.number = number
+            for (marker, input) in [(HITMarker.mas, masText), (.mss, mssText), (.vift, viftText)] {
+                let original = athlete.speed(marker)
+                if input != (original.map(Self.text) ?? ""), Self.speed(in: input) != original {
+                    updated = updated.measuring(marker, Self.speed(in: input), at: Date())
+                }
             }
-            StorageManager.shared.upsertAthlete(
-                Athlete(id: athlete.id, name: name, number: number,
-                        mas: Self.speed(in: masText), mss: Self.speed(in: mssText), vift: Self.speed(in: viftText),
-                        masTestedAt: measured(.mas, masText), mssTestedAt: measured(.mss, mssText),
-                        viftTestedAt: measured(.vift, viftText),
-                        createdAt: athlete.createdAt)
-            )
+            StorageManager.shared.upsertAthlete(updated)
         }
         dismiss()
     }

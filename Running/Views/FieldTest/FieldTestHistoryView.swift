@@ -76,7 +76,7 @@ struct FieldTestHistoryView: View {
     private func reload() {
         let roster = StorageManager.shared.loadAthletes()
         athletes = Dictionary(roster.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        sessions = FieldTestReport.sessions(from: StorageManager.shared.loadFieldTestResults(), athletes: roster)
+        sessions = FieldTestReport.sessions(from: StorageManager.shared.loadFieldTestResults(), athletes: roster, separateSittings: true)
     }
 }
 
@@ -105,7 +105,8 @@ private struct FieldTestSessionRow: View {
     }
 
     private var detail: String {
-        var parts = ["field_test_history_athletes".localized(with: session.results.count)]
+        var parts = [session.startedAt.formatted(date: .omitted, time: .shortened),
+                     "field_test_history_athletes".localized(with: session.results.count)]
         if let best = session.best, let top = FieldTestReport.headline(of: best.score) {
             // A whole squad on one figure reads better as a count than as a list of names.
             let tied = session.results.filter { FieldTestReport.headline(of: $0.score) == top }
@@ -142,7 +143,7 @@ struct FieldTestSessionDetailView: View {
                         .foregroundStyle(DS.Colors.textSecondary)
                     FieldTestResultsBody(kind: session.kind, results: results, athletes: athletes, earlier: earlier)
                     if !results.isEmpty {
-                        FieldTestExportMenu(kind: session.kind, date: session.day, results: results, athletes: athletes)
+                        FieldTestExportMenu(kind: session.kind, date: session.startedAt, results: results, athletes: athletes)
                     }
                 }
                 .padding(.horizontal, DS.Space.page)
@@ -178,7 +179,8 @@ struct FieldTestSessionDetailView: View {
         .fullScreenCover(isPresented: $showsGenerator) {
             NavigationStack {
                 HITGeneratorView(preselected: Set(results.map(\.athleteID)),
-                                 banner: String(format: "hit_from_test_banner".localized, session.kind.nameKey.localized, results.count),
+                                 banner: FieldTestLook.testBanner(session.kind.nameKey.localized, count: results.count),
+                                 measuredSpeed: session.kind.family.measuredSpeed,
                                  onClose: { showsGenerator = false })
             }
         }
@@ -217,10 +219,9 @@ struct FieldTestSessionDetailView: View {
     }
 
     private func reload() {
-        let calendar = Calendar.current
         let all = StorageManager.shared.loadFieldTestResults()
-        results = all.filter { $0.kind == session.kind && calendar.isDate($0.date, inSameDayAs: session.day) }
-        earlier = all.filter { $0.kind == session.kind && calendar.startOfDay(for: $0.date) < session.day }
+        results = all.filter { $0.kind == session.kind && $0.date == session.startedAt }
+        earlier = all.filter { $0.kind == session.kind && $0.date < session.startedAt }
         athletes = Dictionary(StorageManager.shared.loadAthletes().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 }

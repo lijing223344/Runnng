@@ -260,14 +260,16 @@ enum FieldTestSpeechText {
 
     /// "13.5", and "13" for a whole number.
     nonisolated static func speedText(_ speed: Double) -> String {
-        speed.truncatingRemainder(dividingBy: 1) == 0 ? String(Int(speed)) : String(speed)
+        Int(exactly: speed).map(String.init) ?? String(speed)
     }
 }
 
 /// Renders short phrases once with the on-device voice and hands back one buffer
 /// in the engine's format. Nothing leaves the device.
 nonisolated final class FieldTestSpeechRenderer {
-    enum Outcome: Sendable {
+    // The joined buffer is privately allocated, fully filled before delivery,
+    // and never written to after it leaves the render callback.
+    enum Outcome: @unchecked Sendable {
         case buffer(AVAudioPCMBuffer)
         /// The voice had nothing to say for this phrase.
         case silent
@@ -284,6 +286,7 @@ nonisolated final class FieldTestSpeechRenderer {
     // The synthesizer hands its buffers over on one of its own queues.
     private nonisolated final class ChunkBox {
         var chunks: [AVAudioPCMBuffer] = []
+        var ended = false
     }
 
     /// Hands one continuation back exactly once, whichever of the synthesizer,
@@ -344,20 +347,24 @@ nonisolated final class FieldTestSpeechRenderer {
         let box = ChunkBox()
         let target = target
         let once = Once()
-        lock.lock()
-        current = once
-        lock.unlock()
+        lock.withLock { current = once }
         defer {
-            lock.lock()
-            if current === once { current = nil }
-            lock.unlock()
+            lock.withLock {
+                if current === once { current = nil }
+            }
         }
         return await withCheckedContinuation { continuation in
             once.hold(continuation)
             synthesizer.write(utterance) { buffer in
-                if let buffer = buffer as? AVAudioPCMBuffer {
+                // The final callback can be an empty PCM buffer, sometimes
+                // repeated. Append audio only and complete the phrase once.
+                guard !box.ended else { return }
+                if let buffer = buffer as? AVAudioPCMBuffer, buffer.frameLength > 0 {
                     box.chunks.append(buffer)
-                } else if let joined = Self.joined(box.chunks, into: target) {
+                    return
+                }
+                box.ended = true
+                if let joined = Self.joined(box.chunks, into: target) {
                     once.resume(returning: .buffer(joined))
                 } else {
                     once.resume(returning: .silent)
@@ -503,7 +510,7 @@ final class FieldTestAudioController: ObservableObject {
         guard phase == .idle else { return }
         observeInterruptions()
         tonePlayer = sound.makeCuePlayer()
-        speechPlayer = tonePlayer == nil ? nil : sound.makeCuePlayer()
+        speechPlayer = speaks && tonePlayer != nil ? sound.makeCuePlayer() : nil
         isAudible = tonePlayer != nil
         tones = FieldTestTones.make(format: sound.cueFormat, family: test.kind.family)
         if isAudible && speaks {
@@ -538,6 +545,7 @@ final class FieldTestAudioController: ObservableObject {
                 speech[phrase] = buffer
                 preparedSpeech += 1
             case .silent:
+                voiceDropped = true
                 preparedSpeech += 1
             // Nothing comes back from a synthesizer without the voice, so the
             // phrases after the first would each wait their turn for nothing.
@@ -592,6 +600,12 @@ final class FieldTestAudioController: ObservableObject {
     /// What `schedule` queued, in order. It is what a measurement compares the sound against.
     private(set) var scheduledTones: [ScheduledTone] = []
 
+    /// Whether the cue players are in play. Nothing queued on a stopped player
+    /// sounds, however much is scheduled on it.
+    var cuePlayersArePlaying: Bool {
+        tonePlayer?.isPlaying == true && (speechPlayer?.isPlaying ?? true)
+    }
+
     /// Hands what the tone player renders — before the mixer — to `handler`,
     /// on the audio thread. For measuring when the beeps actually begin.
     func monitorToneOutput(_ handler: ((AVAudioPCMBuffer, AVAudioTime) -> Void)?) {
@@ -620,6 +634,13 @@ final class FieldTestAudioController: ObservableObject {
 
     func resume() {
         guard phase == .paused else { return }
+        // stop() cleared the queues and stopped playback. If audio is still
+        // interrupted, keep the clock paused so the coach can retry.
+        if tonePlayer != nil {
+            isAudible = sound.resumeCuePlayer(tonePlayer)
+            guard isAudible else { return }
+            if speaks, !sound.resumeCuePlayer(speechPlayer) { voiceDropped = true }
+        }
         schedule(from: pausedAt)
         phase = .running
         startTicker()

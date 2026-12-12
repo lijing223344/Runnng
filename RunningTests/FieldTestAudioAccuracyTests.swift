@@ -307,7 +307,6 @@ final class FieldTestAudioAccuracyTests: XCTestCase {
         let rate = format.sampleRate
         let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("fieldtest-audio")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let to = 45.5
         let tests = FieldTestKind.allCases.map { ($0.rawValue, FieldTestProtocol.of($0)) }
         for (name, test) in tests {
             let tones = FieldTestTones.make(format: format, family: test.kind.family)
@@ -464,5 +463,62 @@ final class FieldTestAudioAccuracyTests: XCTestCase {
                          spacing.map { abs($0) }.max() ?? 0,
                          controller.scheduledTones.prefix(wanted).map { String(format: "%.2f", $0.cue.time) }.joined(separator: " ")))
         }
+    }
+
+    // MARK: Pause and resume
+
+    /// A pause stops the cue players, and nothing queued on a stopped player
+    /// sounds: resuming has to put them back into play, or the test runs on in
+    /// silence while its clock keeps perfect time.
+    @MainActor
+    func testResumingPutsTheCuePlayersBackIntoPlay() async throws {
+        let controller = FieldTestAudioController(test: .of(.yoyoIR1), language: "en", timeScale: 1, speaks: false,
+                                                  sound: SoundManager.shared)
+        await controller.start()
+        try XCTSkipUnless(controller.isAudible, "the audio engine would not run here")
+        defer { controller.stop() }
+        XCTAssertTrue(controller.cuePlayersArePlaying)
+        controller.pause()
+        XCTAssertFalse(controller.cuePlayersArePlaying)
+        controller.resume()
+        XCTAssertTrue(controller.cuePlayersArePlaying)
+    }
+
+    /// The beeps carry on after a pause and a resume, through the engine, on the
+    /// test's own clock. Skipped unless PACECOACH_TIMING=1: it takes a quarter
+    /// of a minute and it makes noise.
+    @MainActor
+    func testTheBeepsCarryOnAfterAPauseAndAResume() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["PACECOACH_TIMING"] == "1", "set PACECOACH_TIMING=1 to run")
+        let sound = SoundManager.shared
+        sound.setVolume(0.02)
+        defer { sound.setVolume(1) }
+        // Four times as fast: the lead-in is 2.5 s, and the first beeps of the
+        // Yo-Yo (0, 7.2, 14.4 s) a couple of seconds apart.
+        let controller = FieldTestAudioController(test: .of(.yoyoIR1), language: "en", timeScale: 4, speaks: false, sound: sound)
+        let recorder = OnsetRecorder(rate: format.sampleRate)
+        await controller.start()
+        XCTAssertEqual(controller.phase, .running, "engine would not run")
+        controller.monitorToneOutput { recorder.handle($0, $1) }
+        defer { controller.monitorToneOutput(nil); controller.stop() }
+        func waitForBeeps(_ count: Int, seconds: Double) async throws {
+            let deadline = Date().addingTimeInterval(seconds)
+            while recorder.recorded.count < count, Date() < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+
+        try await waitForBeeps(1, seconds: 10)
+        let before = recorder.recorded.count
+        XCTAssertGreaterThanOrEqual(before, 1, "the first beep never came")
+
+        // Held for longer than the next beep is away: paused, the clock never reaches it.
+        controller.pause()
+        try await Task.sleep(for: .seconds(2.5))
+        XCTAssertEqual(recorder.recorded.count, before, "a beep sounded while paused")
+
+        controller.resume()
+        try await waitForBeeps(before + 2, seconds: 12)
+        XCTAssertGreaterThanOrEqual(recorder.recorded.count, before + 2, "no beep after resuming")
     }
 }

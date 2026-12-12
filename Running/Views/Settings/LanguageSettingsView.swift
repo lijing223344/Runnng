@@ -12,10 +12,9 @@ struct LanguageSettingsView: View {
                 DSModalHeader(
                     title: "language_settings".localized,
                     trailingTitle: "done".localized,
-                    trailingIdentifier: "language_settings_done_button"
-                ) {
-                    dismiss()
-                }
+                    trailingIdentifier: "language_settings_done_button",
+                    trailingAction: { dismiss() }
+                )
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: DS.Space.md) {

@@ -971,6 +971,93 @@ final class RunningUITests: XCTestCase {
         stopActiveTraining(app)
     }
 
+    func testMissingVIFTTestReturnsToTheExistingSquad() throws {
+        let app = launchApp(language: "zh-Hans", locale: "zh_CN", additionalArguments: [
+            "-ui_testing_seed_roster", "-ui_testing_open_hit_generator", "-ui_testing_field_test_time_scale", "12"
+        ])
+        let test = app.buttons["hit_test_周杰"]
+        XCTAssertTrue(app.buttons["hit_generate_button"].waitForExistence(timeout: 10))
+        for _ in 0..<5 where !test.isHittable {
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(test.isHittable)
+        test.tap()
+        let start = app.buttons["field_test_start_button"]
+        XCTAssertTrue(start.waitForExistence(timeout: 6))
+        XCTAssertTrue(start.label.contains("1 人"))
+        start.tap()
+        let stop = app.buttons["field_test_live_stop"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 8))
+        Thread.sleep(forTimeInterval: 6)
+        stop.tap()
+        app.buttons["按最后完成的成绩记录并结束"].tap()
+        let save = app.buttons["field_test_save_button"]
+        XCTAssertTrue(save.waitForExistence(timeout: 8))
+        save.tap()
+        let back = app.buttons["field_test_return_hit"]
+        XCTAssertTrue(back.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["field_test_plan_hit"].exists)
+        back.tap()
+        let lanes = app.staticTexts["hit_lane_count"]
+        XCTAssertTrue(lanes.waitForExistence(timeout: 10))
+        XCTAssertGreaterThan(Int(lanes.label) ?? 0, 1)
+        XCTAssertFalse(test.exists)
+        XCTAssertTrue(app.buttons["hit_generate_button"].isEnabled)
+    }
+
+    func testProfileShortcutsKeepOnlyTheSelectedAthlete() {
+        let app = launchApp(language: "zh-Hans", locale: "zh_CN", additionalArguments: [
+            "-ui_testing_seed_roster", "-ui_testing_open_roster"
+        ])
+        let athlete = app.buttons["athlete_roster_row_李明"]
+        XCTAssertTrue(athlete.waitForExistence(timeout: 8))
+        athlete.tap()
+        let test = app.buttons["athlete_start_test"]
+        XCTAssertTrue(test.waitForExistence(timeout: 5))
+        test.tap()
+        let start = app.buttons["field_test_start_button"]
+        XCTAssertTrue(start.waitForExistence(timeout: 6))
+        XCTAssertTrue(start.label.contains("1 人"), start.label)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let hit = app.buttons["athlete_plan_hit"]
+        XCTAssertTrue(hit.waitForExistence(timeout: 5))
+        hit.tap()
+        let lanes = app.staticTexts["hit_lane_count"]
+        XCTAssertTrue(lanes.waitForExistence(timeout: 6))
+        XCTAssertEqual(lanes.label, "1")
+        XCTAssertTrue(app.buttons["hit_generate_button"].isEnabled)
+    }
+
+    func testChineseBeepTestProtectsUnsavedResultsAndUsesMAS() throws {
+        let app = launchApp(language: "zh-Hans", locale: "zh_CN", additionalArguments: [
+            "-ui_testing_seed_roster", "-ui_testing_open_field_tests", "-ui_testing_field_test_time_scale", "14"
+        ])
+        let start = app.buttons["field_test_start_button"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        app.buttons.matching(identifier: "field_test_family_picker").element(boundBy: 2).tap()
+        app.buttons["field_test_variant_srbt_28m"].tap()
+        start.tap()
+        let stop = app.buttons["field_test_live_stop"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 7)
+        stop.tap()
+        app.buttons["按最后完成的成绩记录并结束"].tap()
+        let save = app.buttons["field_test_save_button"]
+        XCTAssertTrue(save.waitForExistence(timeout: 10))
+        app.buttons["field_test_results_close"].tap()
+        XCTAssertTrue(app.alerts.buttons["放弃"].waitForExistence(timeout: 4))
+        app.alerts.buttons["取消"].tap()
+        save.tap()
+        let hit = app.buttons["field_test_plan_hit"]
+        XCTAssertTrue(hit.waitForExistence(timeout: 6))
+        hit.tap()
+        let marker = app.staticTexts["hit_selected_method"]
+        XCTAssertTrue(marker.waitForExistence(timeout: 10))
+        XCTAssertEqual(marker.label, "% MAS")
+        XCTAssertTrue(app.buttons["hit_generate_button"].isEnabled)
+        captureReferenceScreenshot(name: "HIT-MAS")
+    }
+
     func testFieldTestAFinishedAthleteKeepsTheirTileAndTheOthersStayPut() throws {
         let app = launchApp(additionalArguments: ["-ui_testing_seed_roster", "-ui_testing_open_field_tests"])
         let start = app.buttons["field_test_start_button"]
@@ -988,8 +1075,8 @@ final class RunningUITests: XCTestCase {
         func tile(_ name: String) -> XCUIElement {
             app.descendants(matching: .any).matching(identifier: "field_test_tile_\(name)").firstMatch
         }
-        // Tiles come in jersey order — 4, 5, 7 / 8, 9, 11 … three across — so 7 李明
-        // closes the first row and 8 刘洋 opens the second.
+        // Jerseys 5, 7 and 8 stay in reading order in both the compact grid
+        // and the narrower roster column beside the iPad timer.
         let liming = tile("李明")
         let zhaolei = tile("赵磊")
         let liuyang = tile("刘洋")
@@ -997,10 +1084,17 @@ final class RunningUITests: XCTestCase {
         XCTAssertTrue(zhaolei.exists)
         XCTAssertTrue(liuyang.exists)
         let limingBefore = liming.frame
-        XCTAssertEqual(zhaolei.frame.minY, limingBefore.minY, accuracy: 1)
-        XCTAssertLessThan(zhaolei.frame.minX, limingBefore.minX)
         let liuyangBefore = liuyang.frame
-        XCTAssertGreaterThan(liuyangBefore.minY, limingBefore.minY)
+        func precedes(_ first: CGRect, _ second: CGRect) -> Bool {
+            if abs(first.minY - second.minY) < 1 { return first.maxX <= second.minX }
+            return first.maxY <= second.minY
+        }
+        XCTAssertTrue(precedes(zhaolei.frame, limingBefore))
+        XCTAssertTrue(precedes(limingBefore, liuyangBefore))
+        if app.frame.width < 500 {
+            XCTAssertEqual(zhaolei.frame.minY, limingBefore.minY, accuracy: 1)
+            XCTAssertGreaterThan(liuyangBefore.minY, limingBefore.minY)
+        }
 
         // The rest after the second run (level 9): its finish beep has sounded, the next line's has not.
         let stage = app.staticTexts["field_test_live_stage"]
@@ -1056,14 +1150,14 @@ final class RunningUITests: XCTestCase {
         XCTAssertTrue(waitUntil(timeout: 10) { plan.exists })
         XCTAssertTrue(app.buttons["field_test_results_done"].exists)
 
-        // The generator opens on the athletes of the sitting; the seeded squad makes three lanes.
+        // Only Li Ming has a score. The nine still running must not enter the prescription.
         plan.tap()
         let lanes = app.staticTexts["hit_lane_count"]
         XCTAssertTrue(lanes.waitForExistence(timeout: 10))
-        XCTAssertEqual(lanes.label, "3")
+        XCTAssertEqual(lanes.label, "1")
         let banner = app.descendants(matching: .any).matching(identifier: "hit_fresh_banner").firstMatch
         XCTAssertTrue(banner.exists)
-        XCTAssertTrue(banner.label.contains("10 athletes"))
+        XCTAssertTrue(banner.label.hasSuffix("1 athlete"), banner.label)
 
         // Back to the results, and out to the setup.
         app.buttons["hit_close"].tap()
@@ -1174,6 +1268,24 @@ final class RunningUITests: XCTestCase {
         })
     }
 
+    func testRecentPlanOpensOnTheSelectedHistoryRowWithoutStarting() {
+        let app = launchApp()
+        openPaceTrainingPlans(app)
+        addDefaultPaceGroup(app)
+        app.buttons["pace_start_training_button"].tap()
+        stopActiveTraining(app)
+        XCTAssertTrue(app.buttons["pace_add_plan_toolbar_button"].waitForExistence(timeout: 6))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let recent = app.buttons["home_recent_pace_run"].firstMatch
+        XCTAssertTrue(recent.waitForExistence(timeout: 6))
+        if !recent.isHittable { app.swipeUp() }
+        recent.tap()
+        let button = app.buttons["pace_start_training_button"]
+        XCTAssertTrue(waitUntil(timeout: 5) { button.exists && button.label.contains("Start Selected Plan (1)") })
+        XCTAssertFalse(app.buttons["Stop"].exists)
+        XCTAssertTrue(app.staticTexts["New Group"].exists)
+    }
+
     func testPaceHistoryEditCreatesNewPlanCopy() throws {
         let app = launchApp()
         openPaceTrainingPlans(app)
@@ -1218,6 +1330,17 @@ final class RunningUITests: XCTestCase {
 
         XCTAssertTrue(app.buttons["settings_login_button"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["settings_logout_button"].exists)
+    }
+
+    func testLoginCanBeCancelledWithoutChangingTheAccount() {
+        let app = launchApp()
+        openSettingsTab(app)
+        let login = app.buttons["settings_login_button"]
+        login.tap()
+        let cancel = app.buttons["login_cancel_button"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        cancel.tap()
+        XCTAssertTrue(waitUntil(timeout: 5) { !cancel.exists && login.isHittable })
     }
 
     func testGuestLoginAndLogoutRoundTrip() throws {

@@ -82,12 +82,12 @@ class WatchSoundManager {
                 options: [.allowBluetoothA2DP]
             )
         } catch {
-            debugLog("WatchSoundManager: setCategory failed: \(error)")
+            logError("WatchSoundManager: setCategory failed: \(error)")
         }
         do {
             try session.setActive(true)
         } catch {
-            debugLog("WatchSoundManager: setActive failed: \(error)")
+            logError("WatchSoundManager: setActive failed: \(error)")
         }
     }
 
@@ -106,7 +106,7 @@ class WatchSoundManager {
             playerPool.append(player)
         }
         do { try engine.start() } catch {
-            debugLog("WatchSoundManager: initial engine start failed: \(error)")
+            logError("WatchSoundManager: initial engine start failed: \(error)")
         }
     }
 
@@ -140,8 +140,11 @@ class WatchSoundManager {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            guard let self else { return }
-            self.recoverAudioAfterInterruption()
+            guard let self, self.runtimeSupportRefCount > 0 else { return }
+            // A route notification alone does not invalidate playing nodes.
+            // Resetting the pool here truncates the current whistle.
+            self.ensureEngineRunning()
+            self.startKeepAlivePlayback()
         }
 
         let mediaReset = center.addObserver(
@@ -156,11 +159,9 @@ class WatchSoundManager {
         sessionObservers = [interruption, routeChange, mediaReset]
     }
 
-    /// The engine and its pool are torn down by the system while another app
-    /// holds audio. Re-activating the session is mandatory — `engine.start()`
-    /// on a deactivated session always throws and used to be swallowed.
+    /// Re-establish the audio session and player state after an interruption.
     private func recoverAudioAfterInterruption() {
-        guard isAudioAvailable else { return }
+        guard isAudioAvailable, runtimeSupportRefCount > 0 else { return }
         setupAudioSession()
         resetPlayerPool()
         ensureEngineRunning()
@@ -207,14 +208,13 @@ class WatchSoundManager {
         do {
             try engine.start()
         } catch {
-            // A deactivated session makes start() throw. Re-activate once
-            // before giving up, otherwise every later cue is dropped.
-            debugLog("WatchSoundManager: engine start failed, reactivating session: \(error)")
+            // Retry once in case the session needs to be reactivated.
+            logError("WatchSoundManager: engine start failed, reactivating session: \(error)")
             setupAudioSession()
             do {
                 try engine.start()
             } catch {
-                debugLog("WatchSoundManager: engine start retry failed: \(error)")
+                logError("WatchSoundManager: engine start retry failed: \(error)")
             }
         }
     }
@@ -351,7 +351,7 @@ class WatchSoundManager {
     }
 
     func playPreWarning(secondsLeft: Int) {
-        scheduleBuffer("warn_\(secondsLeft)")
+        scheduleBuffer((1...3).contains(secondsLeft) ? "warn_\(secondsLeft)" : "countdown_normal")
     }
 
     func playSound(_ type: SoundType) {
@@ -377,15 +377,11 @@ class WatchSoundManager {
 
     // MARK: - Training Runtime Support
 
-    /// Hold the audio session alive for the whole workout. watchOS recycles an
-    /// idle session quickly, and a cue scheduled on a recycled session is
-    /// dropped — which reads to the athlete as "the watch stopped making
-    /// sounds" while the timer keeps running.
+    /// Keep the engine ready between widely spaced cues during a workout.
     func beginTrainingRuntimeSupport() {
         runtimeSupportRefCount += 1
         guard isAudioAvailable else { return }
-        ensurePrepared()
-        setupAudioSession()
+        if isPrepared { setupAudioSession() } else { ensurePrepared() }
         ensureEngineRunning()
         startKeepAlivePlayback()
     }
@@ -394,6 +390,7 @@ class WatchSoundManager {
         runtimeSupportRefCount = max(0, runtimeSupportRefCount - 1)
         guard runtimeSupportRefCount == 0 else { return }
         stopKeepAlivePlayback()
+        Logger(subsystem: "com.pacecoach.watch", category: "sound").debug("Workout audio support ended")
     }
 
     private func makeKeepAlivePlayerIfNeeded() {
@@ -444,7 +441,7 @@ class WatchSoundManager {
         // re-activates only when the engine actually has to be restarted.
         ensureEngineRunning()
         guard engine.isRunning else {
-            debugLog("WatchSoundManager: engine not running, dropped cue \(key)")
+            logError("WatchSoundManager: engine not running, dropped cue \(key)")
             return
         }
 
@@ -453,16 +450,12 @@ class WatchSoundManager {
         // out silent. Checking `isPlaying` costs nothing and avoids touching
         // the session API on every cue.
         if runtimeSupportRefCount > 0, keepAlivePlayer?.isPlaying != true {
-            debugLog("WatchSoundManager: keep-alive died, restarting before cue \(key)")
+            logError("WatchSoundManager: keep-alive died, restarting before cue \(key)")
             startKeepAlivePlayback()
         }
 
-        if cache[key] == nil {
-            // A key can be missing if baking ran before the bundle was ready.
-            prebakeAllSounds()
-        }
         guard let buffer = cache[key] ?? cache["countdown_normal"] else {
-            debugLog("WatchSoundManager: no buffer for cue \(key)")
+            logError("WatchSoundManager: no buffer for cue \(key)")
             return
         }
 
@@ -479,16 +472,12 @@ class WatchSoundManager {
         player.play()
         lastScheduledAt = now
         lastScheduledKey = key
-        debugLog("WatchSoundManager: scheduled cue \(key)")
+        Logger(subsystem: "com.pacecoach.watch", category: "sound").debug("Scheduled \(key, privacy: .public)")
     }
 
-    private func debugLog(_ message: @autoclosure () -> String) {
-        #if DEBUG
-        // os_log rather than print(): print() never reaches the unified log,
-        // so cue scheduling could not be verified on a real device or simulator.
-        let text = message()
-        Logger(subsystem: "com.pacecoach.watch", category: "sound").info("\(text, privacy: .public)")
-        #endif
+    private func logError(_ message: String) {
+        let logger = Logger(subsystem: "com.pacecoach.watch", category: "sound")
+        logger.error("\(message, privacy: .public)")
     }
 
     // MARK: - Sample loading

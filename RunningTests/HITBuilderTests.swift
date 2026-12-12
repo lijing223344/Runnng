@@ -249,6 +249,30 @@ final class HITBuilderTests: XCTestCase {
     // MARK: Lanes into the interval training
 
     @MainActor
+    func testInvalidShuttleDistanceCannotCreateAZeroMetreLane() {
+        for speed in [0.1, Double.greatestFiniteMagnitude, 1e15] {
+            let distance = HITEngine.shuttleDistance(workSeconds: 2, velocity: speed, shuttles: 1, startLoss: 0, turnLoss: 0)
+            XCTAssertEqual(distance, 0)
+            let plan = HITAthletePlan(athleteID: UUID(), velocity: speed, distance: distance)
+            XCTAssertTrue(HITEngine.groups(for: [plan], allowedDiff: 0.1).isEmpty)
+        }
+        XCTAssertEqual(HITPlanBuilder.clock(67.25), "1:07.25")
+    }
+
+    @MainActor
+    func testHalfSecondRecoverySurvivesGenerationAndReload() throws {
+        let id = UUID()
+        let lanes = HITEngine.groups(for: [plan(id, 80)], allowedDiff: 0.075)
+        let training = HITPlanBuilder.training(lanes: lanes, template: template("E-PSI", "15:07"),
+                                               names: [id: "A"], reps: 8, sets: 2, setRestSeconds: 90,
+                                               restSeconds: 7.5, shuttles: 1)
+        let decoded = try JSONDecoder().decode(IntervalTraining.self, from: JSONEncoder().encode(training))
+        XCTAssertEqual(decoded.groups.first?.restTimeForRep(2), 7.5)
+        XCTAssertEqual(decoded.plannedSessionDuration(), 438.0)
+        XCTAssertEqual(HITPlanBuilder.clock(67.5), "1:07.5")
+    }
+
+    @MainActor
     func testLanesBecomeOneIntervalGroupEachOnTheSameClock() throws {
         let a = UUID(), b = UUID(), c = UUID()
         let lanes = HITEngine.groups(for: [plan(a, 98), plan(b, 96), plan(c, 70)], allowedDiff: 0.075)
@@ -286,7 +310,7 @@ final class HITBuilderTests: XCTestCase {
     func testNamesFollowTheWorkbooksNotation() {
         XCTAssertEqual(HITPlanBuilder.workRestLabel(workSeconds: 15, restSeconds: 15), "15:15")
         XCTAssertEqual(HITPlanBuilder.workRestLabel(workSeconds: 10, restSeconds: 5), "10:05")
-        XCTAssertEqual(HITPlanBuilder.workRestLabel(workSeconds: 15, restSeconds: 7.5), "15:08")
+        XCTAssertEqual(HITPlanBuilder.workRestLabel(workSeconds: 15, restSeconds: 7.5), "15:07.5")
         XCTAssertEqual(HITPlanBuilder.workRestLabel(workSeconds: 60, restSeconds: 120), "1:00 / 2:00")
         XCTAssertEqual(HITPlanBuilder.workRestLabel(workSeconds: 90, restSeconds: 45), "1:30 / 0:45")
     }

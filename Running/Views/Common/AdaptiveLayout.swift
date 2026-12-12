@@ -116,3 +116,33 @@ extension View {
         frame(maxWidth: maxWidth)
     }
 }
+
+/// Keep the setup alongside its participants or generated lanes on iPad.
+/// Both columns move together, and collapse in Split View and at larger type.
+struct CoachingColumns<Setup: View, Roster: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ViewBuilder var setup: () -> Setup
+    @ViewBuilder var roster: () -> Roster
+
+    var body: some View {
+        GeometryReader { proxy in
+            let wide = proxy.size.width >= 810 && typeSize <= .xLarge
+            let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: DS.Space.xl))
+                              : AnyLayout(VStackLayout(alignment: .leading, spacing: DS.Space.lg))
+            ScrollView(showsIndicators: false) {
+                layout {
+                    VStack(alignment: .leading, spacing: DS.Space.lg, content: setup)
+                        .frame(maxWidth: .infinity)
+                    VStack(alignment: .leading, spacing: DS.Space.lg, content: roster)
+                        .frame(maxWidth: .infinity)
+                }
+                .frame(maxWidth: wide ? 1120 : 600)
+                .padding(.horizontal, DS.Space.page)
+                .padding(.top, DS.Space.sm)
+                .padding(.bottom, DS.Space.lg)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+    }
+}

@@ -1,9 +1,9 @@
 "app_name" = "PaceCoach";
 "training_subtitle" = "Rhythm and interval training";
 "pace_run" = "Pace Run";
-"pace_run_desc" = "Segment-paced continuous training";
+"pace_run_desc" = "Set the pace with split cues";
 "interval_training" = "Interval Training";
-"interval_training_desc" = "Run/rest repeats for multiple groups";
+"interval_training_desc" = "Time work and recovery by group";
 "history" = "History";
 "settings" = "Settings";
 "total_distance" = "Total Distance";
@@ -209,7 +209,7 @@
 "training_tag_model" = "MODEL";
 "model_400_title" = "400m Model";
 "model_400_desc" = "Enter a target 400m time and generate split targets, cumulative time, and a pace-run plan.";
-"model_400_home_desc" = "Pace plan from the 400m model";
+"model_400_home_desc" = "Build a race split plan";
 "model_400_open" = "Open Model";
 "model_400_controls" = "Plan Inputs";
 "model_400_controls_hint" = "Choose the profile, split granularity, and target 400m result.";
@@ -254,7 +254,7 @@
 "model_400_feature_segments" = "Split Targets";
 "model_400_feature_metrics" = "Key Metrics";
 "mini_hurdle_title" = "Mini Hurdle Spacing";
-"mini_hurdle_home_desc" = "21-hurdle spacings and marks from GT";
+"mini_hurdle_home_desc" = "Set up 21 hurdles from GT";
 "mini_hurdle_hero_title" = "Set mini-hurdle rhythm from GT height";
 "mini_hurdle_desc" = "Measure GT leg length, then generate the 21-hurdle progression. This is a sprint-training stride reference, not a medical leg-length diagnosis.";
 "mini_hurdle_step_athlete_title" = "Athlete";
@@ -554,7 +554,7 @@
 /* Field tests */
 "field_test_home_section" = "Tests & programming";
 "field_test_title" = "Field tests";
-"field_test_home_desc" = "Yo-Yo, 30-15 and beep tests, a whole squad at once";
+"field_test_home_desc" = "Yo-Yo, 30–15 IFT and shuttle runs";
 "field_test_family_yoyo" = "Yo-Yo";
 "field_test_family_intermittentFitness" = "30-15 IFT";
 "field_test_family_shuttleBeep" = "Beep test";
@@ -645,7 +645,7 @@
 "field_test_live_cancel" = "Cancel the test";
 "field_test_stop_title" = "End the test?";
 "field_test_stop_message" = "%d athletes are still going.";
-"field_test_stop_score_rest" = "Score the rest at their last completed run and end";
+"field_test_stop_score_rest" = "Score last runs and end";
 "field_test_stop_drop_rest" = "End without scoring the rest";
 
 /* Results and history */
@@ -674,7 +674,7 @@
 "field_test_step_up" = "One segment on";
 "field_test_save_button" = "Save to profiles (%d)";
 "field_test_saved_toast" = "Saved %d results";
-"field_test_saved_markers" = "%d saved · %@ updated for %d athletes";
+"field_test_saved_markers" = "%1$d saved · %2$@ updated for %3$d";
 "field_test_plan_hit" = "Plan HIT training";
 "field_test_link_note_shuttleBeep" = "Saving writes each athlete's final level into their profile as the MAS, the speed HIT prescriptions are built on.";
 "field_test_link_note_intermittentFitness" = "Saving writes each athlete's final stage into their profile as the VIFT; without a MAS one is assumed at VIFT ÷ 1.2.";
@@ -687,12 +687,15 @@
 "field_test_export_blank_pdf" = "Blank record sheet PDF";
 "field_test_export_csv" = "CSV";
 "field_test_close" = "Close";
+"field_test_discard_title" = "Discard these results?";
+"field_test_discard_message" = "Unsaved scores · %d";
+"field_test_discard_confirm" = "Discard";
 "field_test_history_empty" = "No tests recorded yet";
 "field_test_history_empty_hint" = "Results and record sheets from each test day land here.";
-"field_test_history_athletes" = "%d athletes";
+"field_test_history_athletes" = "Athletes · %d";
 "field_test_history_tied" = "%d tied";
 "field_test_history_delete" = "Delete this test";
-"field_test_history_delete_message" = "Removes %d results. Athlete profiles stay.";
+"field_test_history_delete_message" = "Delete %d scores? Linked speeds revert to the previous test or clear if none remains.";
 "field_test_history_today" = "Today";
 
 /* Athletes */
@@ -741,7 +744,7 @@
 
 /* HIT generator (prescriptions from HIT Builder v2.0, Mladen Jovanovic) */
 "hit_generator_title" = "HIT generator";
-"hit_generator_home_desc" = "Lanes by MAS, VIFT or ASR, from 74 prescriptions";
+"hit_generator_home_desc" = "Group athletes by MAS, VIFT or ASR";
 "hit_athletes" = "Athletes";
 "hit_no_athletes" = "No speeds yet. Enter a MAS or VIFT in a profile, or run a 30-15.";
 "hit_template" = "Prescription";
@@ -793,14 +796,14 @@
 "hit_missing" = "no %@ yet, not grouped";
 "hit_enter" = "Enter";
 "hit_test_instead" = "Test";
-"hit_fresh_banner" = "Just tested: %@ · %d athletes%@";
-"hit_fresh_markers" = " · %@ written to the profiles";
+"hit_fresh_banner" = "%@ · %d athletes%@";
+"hit_fresh_markers" = " · %@ updated";
 "hit_from_test_banner" = "%@ · %d athletes";
 "hit_lane_title" = "Lane %@ · %d";
 "hit_lane_distance" = "%d m";
 "hit_max_deviation" = "max difference %@";
 "hit_no_lanes" = "No one to group yet. Enter a speed in a profile, or prescribe with another method.";
-"hit_lanes_note" = "The squad starts and stops together, each lane runs its own distance; cones go out in the lane's colour.";
+"hit_lanes_note" = "Start all lanes together on this device. Each colour marks a different distance. Squad plans stay off Apple Watch.";
 "hit_generate" = "Generate training (%d lanes)";
 "hit_lane_name" = "Lane %@";
 "hit_lane_shuttle" = "%2$d shuttles · cones %1$d m apart";
@@ -828,3 +831,11 @@
 "group_scale_action" = "Duplicate and scale";
 "group_scale_title" = "Scale the copy to what share of the lane's speed?";
 "group_scale_message" = "Copies “%@”: the same distance, with every run and rest stretched to the chosen speed.";
+"field_test_return_hit" = "Back to HIT";
+"field_test_stop_one" = "One athlete is still running.";
+"home_test_history_detail" = "Review scores and export reports";
+"hit_generate_one" = "Generate training (1 lane)";
+"hit_from_test_banner_one" = "%@ · %d athlete";
+"hit_fresh_banner_one" = "%@ · %d athlete%@";
+"field_test_saved_one" = "Result saved";
+"hit_invalid_distance" = "Check speeds, shuttle count and time losses. Each shuttle must cover at least 1 m and each repetition at most 100 km.";

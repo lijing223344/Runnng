@@ -139,11 +139,12 @@ struct FieldTestResultsBody: View {
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(enabled ? DS.Colors.textPrimary : DS.Colors.textHint)
-                .frame(width: 26, height: 30)
+                .frame(width: 30, height: 32)
                 .background(
                     RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
                         .fill(DS.Colors.field)
                 )
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -267,11 +268,13 @@ struct FieldTestResultsView: View {
     /// Tested but without a score: out before the first clean segment, or still going when the coach ended it.
     let unscored: [Athlete]
     let earlier: [FieldTestResult]
+    let returnsToGenerator: Bool
     let onSave: ([FieldTestResult]) -> Void
     let onClose: () -> Void
 
     @State var savedMessage: String?
     @State var hasSaved = false
+    @State private var confirmsDiscard = false
     @State var showsGenerator = false
 
     private var names: [UUID: Athlete] {
@@ -289,8 +292,12 @@ struct FieldTestResultsView: View {
 
     /// What the generator opens on: the athletes of this sitting and what it says about them.
     private var generatorBanner: String {
-        let marker = measuredMarker.map { String(format: "hit_fresh_markers".localized, $0) } ?? ""
-        return String(format: "hit_fresh_banner".localized, kind.nameKey.localized, results.count, marker)
+        let title = kind.nameKey.localized
+        let count = results.count
+        guard let measuredMarker else { return FieldTestLook.testBanner(title, count: count) }
+        let marker = String(format: "hit_fresh_markers".localized, measuredMarker)
+        let key = count == 1 ? "hit_fresh_banner_one" : "hit_fresh_banner"
+        return String(format: key.localized, title, count, marker)
     }
 
     private var adjustHandler: ((UUID, Int) -> Void)? {
@@ -317,10 +324,22 @@ struct FieldTestResultsView: View {
             ToolbarItem(placement: .topBarTrailing) { closeButton }
         }
         .overlay(alignment: .top) { FieldTestToast(message: savedMessage) }
+        .task(id: savedMessage) {
+            guard savedMessage != nil else { return }
+            do { try await Task.sleep(for: .seconds(2.5)) } catch { return }
+            savedMessage = nil
+        }
+        .alert("field_test_discard_title".localized, isPresented: $confirmsDiscard) {
+            Button("cancel".localized, role: .cancel) {}
+            Button("field_test_discard_confirm".localized, role: .destructive, action: onClose)
+        } message: {
+            Text("field_test_discard_message".localized(with: results.count))
+        }
         // The results are in the roster: the lanes that use them are a tap away.
         .fullScreenCover(isPresented: $showsGenerator) {
             NavigationStack {
                 HITGeneratorView(preselected: Set(results.map(\.athleteID)), banner: generatorBanner,
+                                 measuredSpeed: kind.family.measuredSpeed,
                                  onClose: { showsGenerator = false })
             }
         }
@@ -334,7 +353,7 @@ struct FieldTestResultsView: View {
                     .foregroundStyle(DS.Colors.textSecondary)
                 resultsBody
                 // Nothing scored: nothing to save, to link, to list.
-                if !results.isEmpty {
+                if !results.isEmpty && !hasSaved {
                     Text((kind.family.linkNoteKey).localized)
                         .font(DS.Typo.meta)
                         .foregroundStyle(DS.Colors.textTertiary)
@@ -362,7 +381,9 @@ struct FieldTestResultsView: View {
     }
 
     private var closeButton: some View {
-        Button(action: onClose) {
+        Button {
+            if canSave { confirmsDiscard = true } else { onClose() }
+        } label: {
             Image(systemName: "xmark")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(DS.Colors.textSecondary)
@@ -412,12 +433,14 @@ struct FieldTestResultsView: View {
                 doneButton(filled: true)
             } else {
                 FieldTestExportMenu(kind: kind, date: date, results: results, athletes: names)
-                    .frame(maxWidth: 150)
+                    .frame(maxWidth: hasSaved && !returnsToGenerator ? 98 : 120)
                 if hasSaved {
                     // Saved: the way out, and the way on to what the results are for.
-                    doneButton(filled: false)
-                    Button { showsGenerator = true } label: {
-                        Text("field_test_plan_hit".localized)
+                    if !returnsToGenerator { doneButton(filled: false) }
+                    Button {
+                        if returnsToGenerator { onClose() } else { showsGenerator = true }
+                    } label: {
+                        Text((returnsToGenerator ? "field_test_return_hit" : "field_test_plan_hit").localized)
                             .font(.system(size: 16, weight: .semibold))
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
@@ -435,7 +458,7 @@ struct FieldTestResultsView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(ScaleButtonStyle())
-                    .accessibilityIdentifier("field_test_plan_hit")
+                    .accessibilityIdentifier(returnsToGenerator ? "field_test_return_hit" : "field_test_plan_hit")
                 } else {
                     saveButton
                 }
@@ -479,13 +502,14 @@ struct FieldTestResultsView: View {
     }
 
     private func save() {
-        guard !results.isEmpty else { return }
+        guard canSave else { return }
         onSave(results)
         hasSaved = true
         if let marker = measuredMarker {
             savedMessage = String(format: "field_test_saved_markers".localized, results.count, marker, results.count)
         } else {
-            savedMessage = "field_test_saved_toast".localized(with: results.count)
+            savedMessage = results.count == 1 ? "field_test_saved_one".localized
+                : "field_test_saved_toast".localized(with: results.count)
         }
     }
 }

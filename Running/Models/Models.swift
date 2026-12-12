@@ -85,7 +85,7 @@ struct PaceRunGroup: Codable, Identifiable {
         customSegments: [CustomSegment]? = nil,
         intensityPercent: Double = 100
     ) {
-        let uniformCount = max(1, Int(ceil(Double(totalDistance) / Double(max(1, segmentDistance)))))
+        let uniformCount = PaceRunGroup.uniformSegmentCount(total: totalDistance, step: segmentDistance)
         self.id = id
         self.name = name
         self.colorHex = colorHex
@@ -106,7 +106,7 @@ struct PaceRunGroup: Codable, Identifiable {
 
     var segmentCount: Int {
         if let cs = customSegments, !cs.isEmpty { return cs.count }
-        return max(1, Int(ceil(Double(totalDistance) / Double(max(1, segmentDistance)))))
+        return PaceRunGroup.uniformSegmentCount(total: totalDistance, step: segmentDistance)
     }
 
     var isCustomMode: Bool { customSegments != nil && !(customSegments!.isEmpty) }
@@ -144,24 +144,6 @@ struct PaceRunGroup: Codable, Identifiable {
             singleSet = max(0, totalTime)
         }
         return singleSet * Double(sets) + setRest * Double(max(0, sets - 1))
-    }
-
-    /// Get distance for segment at index
-    func distanceForSegment(_ index: Int) -> Double {
-        guard index >= 0, index < segmentCount else { return 0 }
-        if let segments = customSegments, !segments.isEmpty {
-            return Double(max(0, segments[index].distance))
-        }
-        let step = max(1, segmentDistance)
-        return Double(min(step, max(0, totalDistance) - index * step))
-    }
-
-    var plannedRunningDistance: Int {
-        if let segments = customSegments, !segments.isEmpty {
-            let metersPerSet = segments.reduce(0) { $0 + max(0, $1.distance) }
-            return metersPerSet * effectiveSetCount
-        }
-        return max(0, totalDistance) * effectiveSetCount
     }
 
     /// Cumulative distance markers at each segment boundary.
@@ -234,7 +216,7 @@ struct PaceRunGroup: Codable, Identifiable {
         let decodedTotalDistance = try c.decodeIfPresent(Int.self, forKey: .totalDistance) ?? 800
         let decodedSegmentDistance = try c.decodeIfPresent(Int.self, forKey: .segmentDistance) ?? 50
         let decodedTotalTime = try c.decodeIfPresent(Double.self, forKey: .totalTime) ?? 240.0
-        let uniformCount = max(1, Int(ceil(Double(decodedTotalDistance) / Double(max(1, decodedSegmentDistance)))))
+        let uniformCount = PaceRunGroup.uniformSegmentCount(total: decodedTotalDistance, step: decodedSegmentDistance)
 
         self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? PaceRunGroup.defaultName
@@ -292,11 +274,11 @@ extension PaceRunTraining {
 struct PaceRunConfig: Codable, Identifiable {
     var id: UUID; var userId: String; var name: String; var totalDistance: Int; var segmentDistance: Int; var segmentCount: Int; var totalTime: Int; var segmentTime: Int; var countdownSeconds: Int; var createdAt: Date; var updatedAt: Date
     init(id: UUID = UUID(), userId: String = "", name: String = "pace_run".localized, totalDistance: Int = 800, segmentDistance: Int = 50, totalTime: Int = 240, countdownSeconds: Int = 3, createdAt: Date = Date(), updatedAt: Date = Date()) {
-        let count = max(1, Int(ceil(Double(totalDistance) / Double(max(1, segmentDistance)))))
+        let count = PaceRunGroup.uniformSegmentCount(total: totalDistance, step: segmentDistance)
         self.id = id; self.userId = userId; self.name = name; self.totalDistance = totalDistance; self.segmentDistance = segmentDistance
         self.segmentCount = count; self.totalTime = totalTime; self.segmentTime = max(1, totalTime / count); self.countdownSeconds = countdownSeconds; self.createdAt = createdAt; self.updatedAt = updatedAt
     }
-    mutating func recalculate() { segmentCount = max(1, Int(ceil(Double(totalDistance) / Double(max(1, segmentDistance))))); segmentTime = max(1, totalTime / max(1, segmentCount)) }
+    mutating func recalculate() { segmentCount = PaceRunGroup.uniformSegmentCount(total: totalDistance, step: segmentDistance); segmentTime = max(1, totalTime / max(1, segmentCount)) }
 }
 
 // MARK: - Interval Training Models
@@ -562,13 +544,6 @@ struct UserSettings: Codable {
 }
 
 // MARK: - Training Record
-
-struct TrainingRecord: Codable, Identifiable {
-    var id: UUID; var userId: String; var trainingType: TrainingType; var configId: UUID; var configSnapshot: String; var startTime: Date; var endTime: Date; var completed: Bool; var createdAt: Date
-    init(id: UUID = UUID(), userId: String = "", trainingType: TrainingType = .paceRun, configId: UUID = UUID(), configSnapshot: String = "", startTime: Date = Date(), endTime: Date = Date(), completed: Bool = false, createdAt: Date = Date()) {
-        self.id = id; self.userId = userId; self.trainingType = trainingType; self.configId = configId; self.configSnapshot = configSnapshot; self.startTime = startTime; self.endTime = endTime; self.completed = completed; self.createdAt = createdAt
-    }
-}
 
 struct SavedPlan: Codable, Identifiable {
     var id: UUID

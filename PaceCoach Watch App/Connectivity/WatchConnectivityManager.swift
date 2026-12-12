@@ -25,7 +25,7 @@ class WatchConnectivityManager: NSObject, ObservableObject {
         }
         loadLocalPlans()
         #if DEBUG
-        injectSamplePlansIfEmpty()
+        if ProcessInfo.processInfo.arguments.contains("-ui_testing_sample_plans") { injectSamplePlansIfEmpty() }
         #endif
     }
 
@@ -38,7 +38,7 @@ class WatchConnectivityManager: NSObject, ObservableObject {
               let plans = try? JSONDecoder().decode([SavedPlan].self, from: data) else {
             return
         }
-        receivedPlans = plans
+        receivedPlans = plans.filter(WatchPlanPolicy.includes)
     }
 
     private func saveLocalPlans() {
@@ -82,9 +82,8 @@ class WatchConnectivityManager: NSObject, ObservableObject {
             guard let self else { return }
             let records = self.pendingRecords
             guard !records.isEmpty else { return }
-            // Clear queue first to prevent re-entrancy duplicates
-            self.pendingRecords = []
-            self.savePendingRecords()
+            // Keep the durable copy until the phone acknowledges the record
+            // or WatchConnectivity accepts it for background delivery.
             for record in records {
                 self.sendTrainingRecord(record)
             }
@@ -104,8 +103,9 @@ class WatchConnectivityManager: NSObject, ObservableObject {
             "data": data
         ]
         if WCSession.default.isReachable {
-            WCSession.default.sendMessage(message, replyHandler: { [weak self] _ in
-                // Sent successfully, remove from pending if present
+            addPendingRecord(record)
+            WCSession.default.sendMessage(message, replyHandler: { [weak self] reply in
+                guard reply["status"] as? String == "ok" else { return }
                 self?.removePendingRecord(record)
             }) { [weak self] _ in
                 // P1 fix: sendMessage failed, fall back to transferUserInfo
@@ -155,7 +155,7 @@ class WatchConnectivityManager: NSObject, ObservableObject {
                     guard let data = reply["plans"] as? Data,
                           let plans = try? JSONDecoder().decode([SavedPlan].self, from: data) else { return }
                     DispatchQueue.main.async {
-                        self?.receivedPlans = plans
+                        self?.receivedPlans = plans.filter(WatchPlanPolicy.includes)
                         self?.saveLocalPlans()
                     }
                 },
@@ -336,7 +336,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
         guard let data = message["plans"] as? Data,
               let plans = try? JSONDecoder().decode([SavedPlan].self, from: data) else { return }
         DispatchQueue.main.async {
-            self.receivedPlans = plans
+            self.receivedPlans = plans.filter(WatchPlanPolicy.includes)
             self.saveLocalPlans()
         }
     }

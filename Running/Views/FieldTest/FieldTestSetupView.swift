@@ -54,25 +54,18 @@ struct FieldTestSetupView: View {
     var body: some View {
         ZStack {
             DS.Colors.bg.ignoresSafeArea()
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: DS.Space.lg) {
-                    DSSegmentedPicker(selection: $family, options: FieldTestFamily.allCases, accent: FieldTestLook.accent) {
-                        $0.labelKey.localized
-                    }
-                    .accessibilityIdentifier("field_test_family_picker")
-
-                    variantSection
-                    optionsRow
-                    ruleSection
-                    participantsCard
+            CoachingColumns {
+                DSSegmentedPicker(selection: $family, options: FieldTestFamily.allCases, accent: FieldTestLook.accent) {
+                    $0.labelKey.localized
                 }
-                .padding(.horizontal, DS.Space.page)
-                .padding(.top, DS.Space.sm)
-                .padding(.bottom, DS.Space.lg)
-                .dsReadableColumn(640)
-                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("field_test_family_picker")
+
+                variantSection
+                optionsRow
+                ruleSection
+            } roster: {
+                participantsCard
             }
-            .scrollDismissesKeyboard(.interactively)
             .accessibilityIdentifier("field_test_setup_scroll")
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { startBar }
@@ -106,7 +99,7 @@ struct FieldTestSetupView: View {
                 reloadAthletes()
             }
         }) { launch in
-            FieldTestSessionView(launch: launch) { results in
+            FieldTestSessionView(launch: launch, returnsToGenerator: onClose != nil) { results in
                 storage.addFieldTestResults(results)
             }
         }

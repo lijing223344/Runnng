@@ -99,6 +99,45 @@ final class FieldTestStorageTests: XCTestCase {
         XCTAssertTrue(storage.loadFieldTestResults().isEmpty)
     }
 
+    func testRemovingTestsOnlyRollsBackTheMatchingSpeedAndDate() throws {
+        let a = storage.upsertAthlete(Athlete(name: "A", mss: 9))
+        let day = Date(timeIntervalSince1970: 1_700_000_000)
+        let later = day.addingTimeInterval(60)
+        let old = FieldTestResult(kind: .srbt28m, athleteID: a.id, date: day, score: speedScore(12))
+        let new = FieldTestResult(kind: .srbt28m, athleteID: a.id, date: later, score: speedScore(16))
+        let ift = FieldTestResult(kind: .ift28m, athleteID: a.id, date: later, score: speedScore(18))
+        storage.addFieldTestResults([new, old, ift])
+        storage.deleteFieldTestResults([new.id])
+        var saved = try XCTUnwrap(storage.loadAthletes().first)
+        XCTAssertEqual(saved.mas, 12.0 / 3.6)
+        XCTAssertEqual(saved.masTestedAt, day)
+        XCTAssertEqual(saved.vift, 5.0)
+        XCTAssertEqual(saved.mss, 9)
+        storage.upsertAthlete(saved.measuring(.vift, 5.1, at: later))
+        storage.deleteFieldTestResults([ift.id, old.id])
+        saved = try XCTUnwrap(storage.loadAthletes().first)
+        XCTAssertNil(saved.mas)
+        XCTAssertNil(saved.masTestedAt)
+        XCTAssertEqual(saved.vift, 5.1)
+        XCTAssertEqual(saved.viftTestedAt, later)
+    }
+
+    @MainActor
+    func testRegeneratingLanesPreservesPlanIdentityButChangesToDoseOrRosterDoNot() throws {
+        func generate(_ reps: Int, _ name: String) throws -> UUID {
+            let lane = IntervalGroup(name: "A", runDistance: 80, runTime: 15, restTime: 15,
+                                     repetitions: reps, athletes: [name])
+            let plan = IntervalTraining(name: "15:15", groups: [lane])
+            return storage.upsertPlan(name: plan.name, trainingType: .intervalTraining,
+                                      configData: try JSONEncoder().encode(plan)).id
+        }
+        let id = try generate(8, "Li")
+        XCTAssertEqual(try generate(8, "Li"), id)
+        XCTAssertNotEqual(try generate(7, "Li"), id)
+        XCTAssertNotEqual(try generate(8, "Wang"), id)
+        XCTAssertEqual(storage.loadPlans().count, 3)
+    }
+
     // MARK: Markers
 
     func testMASFollowsTheHIITManualForEachTest() throws {

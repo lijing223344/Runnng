@@ -14,10 +14,9 @@ struct SoundSettingsView: View {
                 DSModalHeader(
                     title: "sound_settings".localized,
                     trailingTitle: "done".localized,
-                    trailingIdentifier: "sound_settings_done_button"
-                ) {
-                    dismiss()
-                }
+                    trailingIdentifier: "sound_settings_done_button",
+                    trailingAction: { dismiss() }
+                )
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: DS.Space.xxl) {

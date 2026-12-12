@@ -39,6 +39,17 @@ final class FieldTestReportTests: XCTestCase {
         XCTAssertEqual(sessions.map(\.results.count), [2, 1, 1])
     }
 
+    func testHistorySeparatesRetestsBeforeExportOrDelete() throws {
+        let morning = day(0).addingTimeInterval(3600)
+        let afternoon = day(0).addingTimeInterval(50_000)
+        let results = [yoyo(a, on: morning, segments: 30), yoyo(b, on: morning, segments: 40),
+                       yoyo(a, on: afternoon, segments: 50)]
+        let sessions = FieldTestReport.sessions(from: results, calendar: calendar, separateSittings: true)
+        XCTAssertEqual(sessions.map(\.startedAt), [afternoon, morning])
+        XCTAssertEqual(sessions.map(\.results.count), [1, 2])
+        XCTAssertEqual(Set(sessions.map(\.id)).count, 2)
+    }
+
     func testResultsAreRankedBestFirst() {
         let results = [yoyo(a, on: day(0), segments: 40), yoyo(b, on: day(0), segments: 52)]
 

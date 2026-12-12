@@ -470,6 +470,17 @@ class SoundManager: ObservableObject {
         engine.detach(player)
     }
 
+    /// Puts a node made by `makeCuePlayer()` back into play after a stop, with
+    /// the engine behind it running: an interruption may have taken it down
+    /// while the test was held.
+    func resumeCuePlayer(_ player: AVAudioPlayerNode?) -> Bool {
+        guard let player else { return false }
+        ensureEngineRunning()
+        guard engine.isRunning else { return false }
+        player.play()
+        return player.isPlaying
+    }
+
     // MARK: - Player Pool
 
     private let poolSize = 8

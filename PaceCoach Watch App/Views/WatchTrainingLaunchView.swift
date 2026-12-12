@@ -1,104 +1,96 @@
 import SwiftUI
 
-/// Pre-training launch screen — shows plan summary and start button.
 struct WatchTrainingLaunchView: View {
     let plan: SavedPlan
-    @State private var isTraining = false
+    let isLocal: Bool
+    private let choices: [WatchTrainingTimeline]
+    @State private var index = 0
+    @State private var running: WatchTrainingTimeline?
+    @StateObject private var workout = WatchWorkoutSession()
+    @State private var checking = false
+    @State private var warnBeforeStart = false
+
+    init(plan: SavedPlan, isLocal: Bool = false) {
+        self.isLocal = isLocal
+        self.plan = plan
+        choices = WatchTrainingTimeline.choices(for: plan)
+    }
 
     var body: some View {
         ScrollView {
-            VStack(spacing: WDS.Space.lg) {
-                // Plan info
-                planSummary
-
-                // Start button
-                Button {
-                    isTraining = true
-                    // Notify iPhone that this plan was used
-                    WatchConnectivityManager.shared.notifyPlanUsed(planId: plan.id)
-                } label: {
-                    Label("watch_start".localized, systemImage: "play.fill")
-                        .font(WDS.Typo.cardTitle)
-                        .frame(maxWidth: .infinity)
+            if choices.indices.contains(index) {
+                let selection = choices[index]
+                VStack(spacing: choices.count > 1 ? 2 : 5) {
+                    if choices.count == 1, !plan.name.isEmpty {
+                        Text(plan.name).font(.caption).lineLimit(2).minimumScaleFactor(0.8)
+                    }
+                    if choices.count > 1 {
+                        Picker("watch_choose_group".localized, selection: $index) {
+                            ForEach(choices.indices, id: \.self) { idx in
+                                Text(choices[idx].name).tag(idx)
+                            }
+                        }
+                        .pickerStyle(.navigationLink)
+                    }
+                    VStack(spacing: 3) {
+                        Text(watchTime(selection.duration))
+                            .font(WDS.Typo.timerMedium)
+                            .monospacedDigit()
+                        Text(summary(selection))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    Button {
+                        checking = true
+                    } label: {
+                        if checking { ProgressView() }
+                        else { Label("watch_start".localized, systemImage: "play.fill").font(.headline) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(plan.trainingType == .paceRun ? WDS.Colors.paceRun : WDS.Colors.interval)
+                    .disabled(checking)
+                    .accessibilityIdentifier("watch_start")
                 }
-                .tint(accentColor)
-                .buttonStyle(.borderedProminent)
-            }
-            .padding(.horizontal, WDS.Space.md)
-        }
-        .navigationTitle(plan.name.isEmpty ? typeLabel : plan.name)
-        .fullScreenCover(isPresented: $isTraining) {
-            if plan.trainingType == .paceRun {
-                WatchPaceRunView(plan: plan, isPresented: $isTraining)
             } else {
-                WatchIntervalView(plan: plan, isPresented: $isTraining)
+                Text("watch_invalid_plan".localized).font(.caption)
             }
+        }
+        .navigationTitle(choices.count > 1 && !plan.name.isEmpty ? plan.name : plan.trainingType.rawValue.localized)
+        .task(id: checking) {
+            guard checking else { return }
+            let authorized = await workout.authorize()
+            guard !Task.isCancelled else { return }
+            checking = false
+            if authorized { launch(authorized: true) } else { warnBeforeStart = true }
+        }
+        .alert("watch_no_health".localized, isPresented: $warnBeforeStart) {
+            Button("watch_foreground".localized) { launch(authorized: false) }
+            Button("watch_cancel".localized, role: .cancel) {}
+        } message: {
+            Text("watch_health_detail".localized)
+        }
+        .fullScreenCover(item: $running) { selection in
+            WatchTrainingView(plan: plan, timeline: selection, workout: workout, isLocal: isLocal)
         }
     }
 
-    // MARK: - Plan Summary
-
-    private var planSummary: some View {
-        VStack(alignment: .leading, spacing: WDS.Space.sm) {
-            Label(typeLabel, systemImage: plan.trainingType == .paceRun ? "metronome" : "repeat")
-                .font(WDS.Typo.cardTitle)
-                .foregroundColor(accentColor)
-
-            if let info = decodedInfo {
-                Text(info)
-                    .font(WDS.Typo.caption)
-                    .foregroundColor(WDS.Colors.textSecondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(WDS.Space.lg)
-        .background(WDS.Colors.card)
-        .cornerRadius(WDS.Radius.md)
+    private func summary(_ selection: WatchTrainingTimeline) -> String {
+        let distance = selection.totalDistance > 0 ? "\(selection.totalDistance) \("unit_meter_short".localized) · " : ""
+        let count = selection.sets > 1 ? "\(selection.sets) × \(selection.repetitions)" : String(selection.repetitions)
+        return distance + count + " " + (selection.type == .paceRun ? "watch_segment" : "watch_rep").localized
     }
 
-    private var accentColor: Color {
-        plan.trainingType == .paceRun ? WDS.Colors.paceRun : WDS.Colors.interval
+    private func launch(authorized: Bool) {
+        guard choices.indices.contains(index), running == nil else { return }
+        workout.start(authorized: authorized)
+        running = choices[index]
     }
+}
 
-    private var typeLabel: String {
-        plan.trainingType == .paceRun ? "pace_run".localized : "interval_training".localized
-    }
-
-    private var decodedInfo: String? {
-        if plan.trainingType == .paceRun {
-            guard let training = try? JSONDecoder().decode(PaceRunTraining.self, from: plan.configData) else { return nil }
-            let groups = training.groups.count
-            let totalDist = training.groups.map(\.totalDistance).reduce(0, +)
-            // Audit W4: runners care most about total duration before starting.
-            // Review pass: include inter-set rest so multi-set estimates match
-            // what the timer will actually run.
-            let totalTime = training.groups.reduce(0.0) { acc, group in
-                let sets = max(1, group.effectiveSetCount)
-                let setRest = max(0, group.setRestTime ?? 0)
-                return acc + group.totalTime * Double(sets) + Double(sets - 1) * setRest
-            }
-            return "\(groups) \("groups_count".localized) | \(totalDist)m | \(totalTimeText(totalTime))"
-        } else {
-            guard let training = try? JSONDecoder().decode(IntervalTraining.self, from: plan.configData) else { return nil }
-            let groups = training.groups.count
-            let totalReps = training.groups.map(\.effectiveRepetitions).reduce(0, +)
-            let totalTime = training.groups.reduce(0.0) { acc, group in
-                let reps = group.effectiveRepetitions
-                let runSum = (0..<reps).map { group.runTimeForRep($0) }.reduce(0.0, +)
-                let restSum = reps > 1 ? (0..<(reps - 1)).map { group.restTimeForRep($0) }.reduce(0.0, +) : 0
-                let sets = max(1, group.effectiveSetCount)
-                let perSet = runSum + restSum
-                return acc + Double(sets) * perSet + Double(sets - 1) * group.effectiveSetRest
-            }
-            return "\(groups) \("groups_count".localized) | \(totalReps) \("reps_short".localized) | \(totalTimeText(totalTime))"
-        }
-    }
-
-    private func totalTimeText(_ seconds: Double) -> String {
-        let t = Int(seconds.rounded())
-        if t >= 3600 {
-            return String(format: "%d:%02d:%02d", t / 3600, (t % 3600) / 60, t % 60)
-        }
-        return String(format: "%d:%02d", t / 60, t % 60)
-    }
+func watchTime(_ seconds: Double) -> String {
+    let value = max(0, Int(ceil(seconds)))
+    if value >= 3600 { return String(format: "%d:%02d:%02d", value / 3600, value / 60 % 60, value % 60) }
+    return String(format: "%d:%02d", value / 60, value % 60)
 }

@@ -268,13 +268,13 @@ final class FieldTestFinishBoardTests: XCTestCase {
     }
 
     func testAStandingIsTheLastStagePassedForTheBeepTests() {
-        var iftBoard = FieldTestFinishBoard(test: ift, athleteIDs: [a])
+        let iftBoard = FieldTestFinishBoard(test: ift, athleteIDs: [a])
         XCTAssertFalse(iftBoard.standing(of: a, at: 20.0).isValid, "inside the first stage: none passed yet")
         XCTAssertEqual(iftBoard.standing(of: a, at: 50.0).finalSpeedKmh ?? 0, 8.0, accuracy: 1e-9, "stage 1 only")
         XCTAssertEqual(iftBoard.standing(of: a, at: 80.0).finalSpeedKmh ?? 0, 8.5, accuracy: 1e-9, "stage 2 is closed")
 
         // The beep test is scored by the level, so shuttles inside a level are worth no speed until it is done.
-        var srbtBoard = FieldTestFinishBoard(test: srbt, athleteIDs: [a])
+        let srbtBoard = FieldTestFinishBoard(test: srbt, athleteIDs: [a])
         XCTAssertFalse(srbtBoard.standing(of: a, at: 20.0).isValid, "three shuttles into level 1")
         XCTAssertEqual(srbtBoard.standing(of: a, at: 70.0).finalSpeedKmh ?? 0, 10.0, accuracy: 1e-9, "level 1 is done")
         XCTAssertFalse(srbtBoard.standing(of: UUID(), at: 70.0).isValid)
