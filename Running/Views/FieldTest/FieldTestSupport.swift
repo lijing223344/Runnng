@@ -216,7 +216,11 @@ final class FieldTestSessionModel: ObservableObject {
     @discardableResult
     func undo() -> UUID? {
         guard !isStopped else { return nil }
-        return board.undo()
+        guard let id = board.undo() else { return nil }
+        lastTaps[id] = nil
+        toastTask?.cancel()
+        toast = nil
+        return id
     }
 
     /// Only a natural finish or an explicit "score the rest" may award more results.

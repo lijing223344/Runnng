@@ -291,6 +291,14 @@ class SoundManager: ObservableObject {
     /// The format every cue buffer has to be in: the engine's own.
     var cueFormat: AVAudioFormat { audioFormat }
 
+    /// Read-only, pre-rendered samples for timed players. The mixer applies the app volume.
+    func cueBuffer(_ type: SoundType) -> AVAudioPCMBuffer? {
+        ensurePrepared()
+        return cache[type.rawValue]
+    }
+
+    func cueHaptic() { vibrate() }
+
     /// A node the field tests queue their cues on ahead of time. The shared pool
     /// only knows how to play now, while a test needs each beep on the audio clock.
     /// nil when audio is disabled (UI tests) or the engine will not start.

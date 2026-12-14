@@ -54,8 +54,8 @@ struct TrainingSessionScreen<Content: View>: View {
                 }
                 .accessibilityIdentifier("training_pause_resume")
                 Button(action: onStop) {
-                    Label("stop".localized, systemImage: "stop.fill")
-                        .foregroundStyle(DS.Colors.error)
+                    Label((isComplete ? "done" : "stop").localized, systemImage: isComplete ? "checkmark" : "stop.fill")
+                        .foregroundStyle(isComplete ? DS.Colors.textPrimary : DS.Colors.error)
                         .frame(width: 110, height: height)
                         .trainingStopSurface()
                 }
@@ -121,12 +121,15 @@ extension View {
 /// Both columns move together, and collapse in Split View and at larger type.
 struct CoachingColumns<Setup: View, Roster: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    var compactTool = false
     @ViewBuilder var setup: () -> Setup
     @ViewBuilder var roster: () -> Roster
 
     var body: some View {
         GeometryReader { proxy in
             let wide = proxy.size.width >= 810 && typeSize <= .xLarge
+                && (!compactTool || proxy.size.width > proxy.size.height)
+            let center = compactTool && proxy.size.width >= DSLayout.wideBreakpoint
             let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: DS.Space.xl))
                               : AnyLayout(VStackLayout(alignment: .leading, spacing: DS.Space.lg))
             ScrollView(showsIndicators: false) {
@@ -140,7 +143,7 @@ struct CoachingColumns<Setup: View, Roster: View>: View {
                 .padding(.horizontal, DS.Space.page)
                 .padding(.top, DS.Space.sm)
                 .padding(.bottom, DS.Space.lg)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: center ? proxy.size.height : nil)
             }
             .scrollDismissesKeyboard(.interactively)
         }

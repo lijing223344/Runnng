@@ -57,17 +57,18 @@ struct HistoryView: View {
     }
 
     private var recordsList: some View {
-        List {
+        let groups = groupedRecords
+        return List {
             Section {
                 historyOverview
                     .listRowInsets(EdgeInsets(top: 0, leading: DS.Space.page, bottom: DS.Space.lg, trailing: DS.Space.page))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
-            ForEach(groupedRecords.keys.sorted(by: >), id: \.self) { date in
+            ForEach(groups.keys.sorted(by: >), id: \.self) { date in
                 Section {
-                    ForEach(groupedRecords[date] ?? []) { record in
-                        RecordRow(record: record)
+                    ForEach(groups[date] ?? []) { record in
+                        historyRow(record)
                             .listRowInsets(EdgeInsets(top: 0, leading: DS.Space.page, bottom: 0, trailing: DS.Space.page))
                             .listRowBackground(DS.Colors.card)
                             .listRowSeparatorTint(DS.Colors.divider)
@@ -89,6 +90,20 @@ struct HistoryView: View {
         .environment(\.defaultMinListRowHeight, 52)
         .scrollContentBackground(.hidden)
         .contentMargins(.bottom, 100, for: .scrollContent)
+    }
+
+    @ViewBuilder
+    private func historyRow(_ record: TrainingRecord) -> some View {
+        if let plan = QuickInterval.restored(from: record) {
+            NavigationLink {
+                QuickIntervalView(plan: plan)
+            } label: {
+                RecordRow(record: record, title: "quick_timer".localized)
+            }
+            .accessibilityIdentifier("history_quick_timer")
+        } else {
+            RecordRow(record: record, title: (record.trainingType == .paceRun ? "pace_run" : "interval_training").localized)
+        }
     }
 
     // MARK: - Overview (figures, not badges)
@@ -134,16 +149,17 @@ struct HistoryView: View {
             .padding(.top, DS.Space.xxs)
     }
 
-    private var groupedRecords: [Date: [TrainingRecord]] { Dictionary(grouping: records) { Calendar.current.startOfDay(for: $0.createdAt) } }
-    private func loadRecords() { records = storage.loadTrainingRecords() }
+    private var groupedRecords: [Date: [TrainingRecord]] { Dictionary(grouping: records) { Calendar.current.startOfDay(for: $0.startTime) } }
+    private func loadRecords() { records = storage.loadTrainingRecords().sorted { $0.startTime > $1.startTime } }
     private func deleteRecord(_ record: TrainingRecord) { storage.deleteTrainingRecord(record); loadRecords() }
-    private func formatDate(_ date: Date) -> String { let f = DateFormatter(); f.dateStyle = .medium; return f.string(from: date) }
+    private func formatDate(_ date: Date) -> String { let f = DateFormatter(); f.locale = localization.locale; f.dateStyle = .medium; return f.string(from: date) }
 }
 
 // MARK: - Record Row
 
 struct RecordRow: View {
     let record: TrainingRecord
+    let title: String
 
     private var accent: Color { record.trainingType == .paceRun ? DS.Colors.paceRun : DS.Colors.interval }
 
@@ -153,7 +169,7 @@ struct RecordRow: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: DS.Space.sm) {
-                    Text(record.trainingType == .paceRun ? "pace_run".localized : "interval_training".localized)
+                    Text(title)
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(DS.Colors.textPrimary)
 
@@ -180,6 +196,7 @@ struct RecordRow: View {
 
     private func formatTime(_ start: Date, endTime end: Date) -> String {
         let f = DateFormatter()
+        f.locale = LocalizationManager.shared.locale
         f.timeStyle = .short
         return f.string(from: start) + " – " + f.string(from: end)
     }

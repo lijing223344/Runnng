@@ -57,7 +57,7 @@ nonisolated enum FieldTestSchedule {
                 let start = max(cue.time, deadline - duration, time)
                 planned.append(Planned(cue: cue, start: start))
             case .beep, .levelStart, .shuttleStart, .stageEnd, .finished, .countdown:
-                guard cue.time >= time - 0.001 else { continue }
+                guard cue.time >= time else { continue }
                 planned.append(Planned(cue: cue, start: cue.time))
             }
         }
@@ -348,6 +348,8 @@ nonisolated final class FieldTestSpeechRenderer {
         private var early: Outcome?
         private var finished = false
 
+        var completed: Bool { lock.withLock { finished || early != nil } }
+
         func hold(_ continuation: CheckedContinuation<Outcome, Never>) {
             lock.lock()
             if let early {
@@ -377,33 +379,63 @@ nonisolated final class FieldTestSpeechRenderer {
         }
     }
 
-    private let synthesizer = AVSpeechSynthesizer()
+    // Voice database access itself can stall during an OS voice update.
+    // All voice and synthesizer access stays on this serial queue, including
+    // cancellation. The independent timeout also covers the initial lookup.
+    private nonisolated final class SpeechWorker: @unchecked Sendable {
+        private let queue = DispatchQueue(label: "com.pacecoach.field-voice", qos: .userInitiated)
+        private let locale: String
+        private var synthesizer: AVSpeechSynthesizer?
+        private var cachedVoice: AVSpeechSynthesisVoice?
+
+        private func resolveVoice() -> AVSpeechSynthesisVoice? {
+            if let cachedVoice { return cachedVoice }
+            let installed = AVSpeechSynthesisVoice.speechVoices().filter {
+                $0.language == locale && $0.quality.rawValue > AVSpeechSynthesisVoiceQuality.default.rawValue
+                    && !$0.voiceTraits.contains(.isPersonalVoice) && !$0.voiceTraits.contains(.isNoveltyVoice)
+            }
+            cachedVoice = installed.max { $0.quality.rawValue < $1.quality.rawValue } ?? AVSpeechSynthesisVoice(language: locale)
+            return cachedVoice
+        }
+
+        init(language: String) {
+            locale = language.hasPrefix("zh") ? "zh-CN" : (language == "en" ? "en-US" : language)
+        }
+
+        func write(_ text: String, rate: Float, target: AVAudioFormat, once: Once) {
+            queue.async { [self] in
+                guard !once.completed else { return }
+                guard let voice = resolveVoice() else { once.resume(returning: .silent); return }
+                guard !once.completed else { return }
+                let utterance = AVSpeechUtterance(string: text)
+                utterance.voice = voice
+                utterance.rate = AVSpeechUtteranceDefaultSpeechRate * rate
+                let synth = synthesizer ?? AVSpeechSynthesizer()
+                synthesizer = synth
+                guard !once.completed else { return }
+                let box = ChunkBox()
+                synth.write(utterance) { buffer in
+                    FieldTestSpeechRenderer.receive(buffer, box: box, target: target, once: once)
+                }
+            }
+        }
+
+        func stop() {
+            queue.async { [self] in synthesizer?.stopSpeaking(at: .immediate) }
+        }
+    }
+
+    private let worker: SpeechWorker
     private let target: AVAudioFormat
-    private let voice: AVSpeechSynthesisVoice?
     private let lock = NSLock()
     private var current: Once?
 
     init(language: String, target: AVAudioFormat) {
         self.target = target
-        // Match the spoken language before comparing quality. A premium
-        // Cantonese voice should not override Mandarin for Simplified Chinese.
-        let locale = language.hasPrefix("zh") ? "zh-CN" : (language == "en" ? "en-US" : language)
-        let standard = AVSpeechSynthesisVoice(language: locale)
-        // Prefer the system default over other standard voices, including effects.
-        let installed = AVSpeechSynthesisVoice.speechVoices().filter {
-            $0.language == locale && $0.quality.rawValue > AVSpeechSynthesisVoiceQuality.default.rawValue
-                && !$0.voiceTraits.contains(.isPersonalVoice) && !$0.voiceTraits.contains(.isNoveltyVoice)
-        }
-        voice = installed.max { $0.quality.rawValue < $1.quality.rawValue } ?? standard
+        worker = SpeechWorker(language: language)
     }
 
     func render(_ text: String, rate: Float = 1) async -> Outcome {
-        guard let voice else { return .silent }
-        let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = voice
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * rate
-        let box = ChunkBox()
-        let target = target
         let once = Once()
         lock.withLock { current = once }
         defer {
@@ -413,37 +445,40 @@ nonisolated final class FieldTestSpeechRenderer {
         }
         return await withCheckedContinuation { continuation in
             once.hold(continuation)
-            synthesizer.write(utterance) { buffer in
-                // The final callback can be an empty PCM buffer, sometimes
-                // repeated. Append audio only and complete the phrase once.
-                guard !box.ended else { return }
-                if let buffer = buffer as? AVAudioPCMBuffer, buffer.frameLength > 0 {
-                    // Copy only valid PCM frames while the synthesizer owns this callback.
-                    // Some voices finish with a single zero frame.
-                    let format = buffer.format
-                    let size = Int(buffer.frameLength) * Int(format.streamDescription.pointee.mBytesPerFrame)
-                    guard format.channelCount == 1, box.source == nil || box.source == format,
-                          let bytes = buffer.audioBufferList.pointee.mBuffers.mData,
-                          size > 0, size <= buffer.audioBufferList.pointee.mBuffers.mDataByteSize else {
-                        box.invalid = true
-                        return
-                    }
-                    box.source = format
-                    box.bytes.append(bytes.assumingMemoryBound(to: UInt8.self), count: size)
-                    return
-                }
-                box.ended = true
-                if !box.invalid, let format = box.source,
-                   let joined = Self.joined(box.bytes, source: format, into: target) {
-                    once.resume(returning: .buffer(joined))
-                } else {
-                    once.resume(returning: .silent)
-                }
-            }
-            Task { [weak once] in
+            worker.write(text, rate: rate, target: target, once: once)
+            Task.detached { [weak once] in
                 try? await Task.sleep(for: .seconds(Self.timeout))
                 once?.resume(returning: .timedOut)
             }
+        }
+    }
+
+    private static func receive(_ buffer: AVAudioBuffer, box: ChunkBox, target: AVAudioFormat, once: Once) {
+        guard !once.completed else { return }
+        // The final callback can be an empty PCM buffer, sometimes
+        // repeated. Append audio only and complete the phrase once.
+        guard !box.ended else { return }
+        if let buffer = buffer as? AVAudioPCMBuffer, buffer.frameLength > 0 {
+            // Copy only valid PCM frames while the synthesizer owns this callback.
+            // Some voices finish with a single zero frame.
+            let format = buffer.format
+            let size = Int(buffer.frameLength) * Int(format.streamDescription.pointee.mBytesPerFrame)
+            guard format.channelCount == 1, box.source == nil || box.source == format,
+                  let bytes = buffer.audioBufferList.pointee.mBuffers.mData,
+                  size > 0, size <= buffer.audioBufferList.pointee.mBuffers.mDataByteSize else {
+                box.invalid = true
+                return
+            }
+            box.source = format
+            box.bytes.append(bytes.assumingMemoryBound(to: UInt8.self), count: size)
+            return
+        }
+        box.ended = true
+        if !box.invalid, let format = box.source,
+           let joined = Self.joined(box.bytes, source: format, into: target) {
+            once.resume(returning: .buffer(joined))
+        } else {
+            once.resume(returning: .silent)
         }
     }
 
@@ -453,7 +488,7 @@ nonisolated final class FieldTestSpeechRenderer {
         let once = current
         lock.unlock()
         once?.resume(returning: .aborted)
-        synthesizer.stopSpeaking(at: .immediate)
+        worker.stop()
     }
 
     /// A single converter per utterance preserves the filter history across callbacks.
@@ -584,10 +619,12 @@ final class FieldTestAudioController: ObservableObject {
     private var renderer: FieldTestSpeechRenderer?
     private var anchorHost: TimeInterval = 0
     private var anchorTime: TimeInterval = 0
+    private var scheduleStart: TimeInterval = 0
     private var playbackEnd: TimeInterval = 0
     private var pausedAt: TimeInterval = 0
     private var ticker: Timer?
-    private var interruptionObserver: NSObjectProtocol?
+    private var interruptionObserver: AnyCancellable?
+    private var holdAfterPreparation = false
 
     init(test: FieldTestProtocol, language: String, timeScale: Double = 1, speaks: Bool = true, classicYoYo: Bool = true, preview: Bool = false, sound: SoundManager) {
         self.test = test
@@ -604,13 +641,12 @@ final class FieldTestAudioController: ObservableObject {
     /// A call or Siri taking the speaker stops the engine and drops the queue:
     /// hold the test where it is until the coach resumes it.
     private func observeInterruptions() {
-        interruptionObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
-        ) { [weak self] note in
-            let rawType = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) ?? 0
-            // Delivered on the main queue, so the controller is reachable.
-            MainActor.assumeIsolated {
-                if AVAudioSession.InterruptionType(rawValue: rawType) == .began { self?.pause() }
+        interruptionObserver = TrainingToolAudio.interruptions.sink { [weak self] in
+            guard let self else { return }
+            if self.phase == .preparing {
+                self.holdAfterPreparation = true
+            } else {
+                self.pause()
             }
         }
     }
@@ -625,12 +661,15 @@ final class FieldTestAudioController: ObservableObject {
         case .paused:
             return pausedAt
         case .running, .finished:
-            return anchorTime + (FieldTestHostClock.now - anchorHost) * timeScale
+            // During the scheduling lead the score must stay frozen, even
+            // when the coach pauses again immediately after resuming.
+            return max(scheduleStart, anchorTime + (FieldTestHostClock.now - anchorHost) * timeScale)
         }
     }
 
     func start() async {
         guard phase == .idle else { return }
+        holdAfterPreparation = false
         observeInterruptions()
         tonePlayer = sound.makeCuePlayer()
         speechPlayer = speaks && tonePlayer != nil ? sound.makeCuePlayer() : nil
@@ -644,6 +683,13 @@ final class FieldTestAudioController: ObservableObject {
         }
         // Tones-only previews play the departure promptly, without ten seconds of silence.
         anchorTime = isPreview && speech.isEmpty ? -0.5 : -test.leadIn
+        if holdAfterPreparation {
+            pausedAt = anchorTime
+            tonePlayer?.stop()
+            speechPlayer?.stop()
+            phase = .paused
+            return
+        }
         schedule(from: anchorTime)
         phase = .running
         startTicker()
@@ -706,7 +752,8 @@ final class FieldTestAudioController: ObservableObject {
     private func schedule(from time: TimeInterval) {
         let base = mach_absolute_time()
         scheduledTones.removeAll()
-        playbackEnd = test.endTime
+        scheduleStart = time
+        playbackEnd = isPreview ? 0 : test.endTime
         let planned = FieldTestSchedule.plan(cues, from: time) { self.duration(of: self.speech[$0]) * timeScale }
         // With nothing to play the clock is all there is, and it does not wait.
         let next = tonePlayer == nil ? nil : planned.first { FieldTestTone.tone(for: $0.cue) != nil }?.start
@@ -800,10 +847,7 @@ final class FieldTestAudioController: ObservableObject {
         speechPlayer = nil
         renderer?.abort()
         renderer = nil
-        if let interruptionObserver {
-            NotificationCenter.default.removeObserver(interruptionObserver)
-            self.interruptionObserver = nil
-        }
+        interruptionObserver = nil
         phase = .idle
     }
 
@@ -821,7 +865,7 @@ final class FieldTestAudioController: ObservableObject {
         progress = test.progress(at: currentTime)
         // The closing tone and its call come after the last beep; they are allowed to finish.
         let closing = playbackEnd + 0.1 * timeScale
-        if progress.phase == .finished, currentTime >= closing {
+        if isPreview || progress.phase == .finished, currentTime >= closing {
             ticker?.invalidate()
             ticker = nil
             tonePlayer?.stop()

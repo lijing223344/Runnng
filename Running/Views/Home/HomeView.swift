@@ -53,7 +53,7 @@ struct HomeView: View {
         GeometryReader { proxy in
             let wide = DSLayout.isWide(proxy.size.width) && !typeSize.isAccessibilitySize
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: wide ? 26 : 12) {
+                VStack(alignment: .leading, spacing: wide ? 22 : 10) {
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .firstTextBaseline) {
                             title.fixedSize()
@@ -66,6 +66,12 @@ struct HomeView: View {
                         }
                     }
                     weekBand
+                    let tools = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
+                    tools {
+                        toolLink("quick_timer", symbol: "timer", ink: DS.Colors.intervalInk) { QuickIntervalView() }
+                        toolLink("metronome", symbol: "metronome.fill", ink: DS.Colors.model400Ink) { MetronomeView() }
+                    }
                     let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 22))
                                       : AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
                     layout {
@@ -125,19 +131,15 @@ struct HomeView: View {
 
     private var weekBand: some View {
         VStack(alignment: .leading, spacing: DS.Space.sm) {
-            Label("this_week".localized, systemImage: "calendar")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(DS.Colors.paceRunInk)
-
             HStack(alignment: .top, spacing: 0) {
                 figureColumn(
                     value: "\(weekSessions)",
-                    label: "sessions".localized
+                    label: "home_week_sessions".localized
                 )
                 columnDivider
                 figureColumn(
                     value: formatDuration(weekSeconds),
-                    label: "total_time".localized
+                    label: "home_week_time".localized
                 )
                 .padding(.leading, DS.Space.md)
                 columnDivider
@@ -202,6 +204,25 @@ struct HomeView: View {
     }
 
     // MARK: - Entries
+
+    private func toolLink<Destination: View>(_ key: String, symbol: String, ink: Color,
+                                              @ViewBuilder destination: () -> Destination) -> some View {
+        NavigationLink(destination: destination()) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol).font(.title3.weight(.semibold)).foregroundStyle(ink)
+                Text(key.localized).font(.subheadline.bold()).minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(DS.Colors.textSecondary)
+            }
+            .foregroundStyle(DS.Colors.textPrimary)
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .trainingCardContainer()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("home_" + key)
+    }
 
     private var entriesPanel: some View {
         entryPanel {
@@ -427,6 +448,6 @@ private struct TrainingMenuRowHeight: ViewModifier {
     @Environment(\.wideTrainingMenu) private var wide
 
     func body(content: Content) -> some View {
-        content.frame(minHeight: wide ? 94 : 56)
+        content.frame(minHeight: wide ? 86 : 52)
     }
 }

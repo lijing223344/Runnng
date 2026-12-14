@@ -25,6 +25,13 @@ final class FieldTestSessionModelTests: XCTestCase {
         }
     }
 
+    func testUndoLetsTheCoachCorrectATapImmediately() {
+        let model = makeModel([Athlete(id: a, name: "A")])
+        _ = model.miss(a, at: 79, now: start)
+        XCTAssertEqual(model.undo(), a)
+        XCTAssertEqual(model.miss(a, at: 79.4, now: start.addingTimeInterval(0.4)), .marked(total: 1, consecutive: 1))
+    }
+
     func testABounceIsNotTheTapThatEndsThem() {
         let model = makeModel([Athlete(id: a, name: "甲"), Athlete(id: b, name: "乙")])
 

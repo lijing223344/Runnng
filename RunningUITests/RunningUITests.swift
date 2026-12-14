@@ -1298,6 +1298,7 @@ final class RunningUITests: XCTestCase {
             let setup = app.descendants(matching: .any)["field_test_course_setup"]
             XCTAssertTrue(setup.exists)
             XCTAssertTrue((setup.value as? String)?.contains(isIFT ? "14 m" : "2.5 m") == true)
+            if isIFT { XCTAssertTrue((setup.value as? String)?.contains("2 米到线区") == true) }
             let name = isIFT ? "IFT" : "YoYo"
             captureReferenceScreenshot(name: name + "-setup")
             start.tap()

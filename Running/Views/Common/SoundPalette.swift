@@ -123,6 +123,7 @@ struct SoundCuePickerScreen: View {
     var accent: Color = DS.Colors.paceRun
 
     @Environment(\.dismiss) private var dismiss
+    @State private var bankFilter = ""
 
     var body: some View {
         ZStack {
@@ -130,7 +131,8 @@ struct SoundCuePickerScreen: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.Space.xl) {
-                    ForEach(SoundType.groups, id: \.title) { bank in
+                    SoundGroupFilter(selection: $bankFilter)
+                    ForEach(SoundType.groups.filter { bankFilter.isEmpty || bankFilter == $0.title }, id: \.title) { bank in
                         group(bank.title, bank.sounds)
                     }
                 }
@@ -206,5 +208,27 @@ struct TrainingSoundSetMenu: View {
             .contentShape(Rectangle())
         }
         .accessibilityIdentifier("training_sound_set")
+    }
+}
+
+/// One filter for the plan picker and the audition library.
+struct SoundGroupFilter: View {
+    @Binding var selection: String
+
+    var body: some View {
+        HStack {
+            Text("sound_jump".localized).font(.subheadline).foregroundStyle(DS.Colors.textSecondary)
+            Spacer()
+            Picker("sound_jump".localized, selection: $selection) {
+                Text("sound_all_banks".localized).tag("")
+                ForEach(SoundType.groups, id: \.title) { bank in
+                    Text(bank.title.localized).tag(bank.title)
+                }
+            }
+            .pickerStyle(.menu)
+            .tint(DS.Colors.textPrimary)
+            .accessibilityIdentifier("sound_bank_filter")
+        }
+        .frame(minHeight: 44)
     }
 }

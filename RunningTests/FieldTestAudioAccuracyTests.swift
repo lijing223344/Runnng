@@ -469,6 +469,52 @@ final class FieldTestAudioAccuracyTests: XCTestCase {
         }
     }
 
+    /// Detect output on the player node, including the metronome loop seam.
+    @MainActor
+    func testTimerAndMetronomeThroughEngine() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["PACECOACH_TIMING"] == "1")
+        let sound = SoundManager.shared
+        let original = sound.volume
+        let vibration = sound.vibrationEnabled
+        sound.setVolume(0)
+        sound.setVibrationEnabled(false)
+        defer { sound.setVolume(original); sound.setVibrationEnabled(vibration) }
+        func record(_ audio: TrainingToolAudio) throws -> OnsetRecorder {
+            let node = try XCTUnwrap(audio.player)
+            let recorder = OnsetRecorder(rate: node.outputFormat(forBus: 0).sampleRate)
+            node.installTap(onBus: 0, bufferSize: 512, format: node.outputFormat(forBus: 0)) { recorder.handle($0, $1) }
+            return recorder
+        }
+        func check(_ onsets: [UInt64], count: Int, period: Double) throws {
+            let first = try XCTUnwrap(onsets.first)
+            XCTAssertGreaterThanOrEqual(onsets.count, count)
+            let errors = onsets.prefix(count).enumerated().map { i, host in
+                abs(Double(host - first) / FieldTestHostClock.ticksPerSecond - Double(i) * period)
+            }
+            let offsets = errors.map { String(format: "%.3f", $0 * 1000) }.joined(separator: ",")
+            print("TOOL_TIMING period=\(period) samples=\(errors.count) max_ms=\((errors.max() ?? 0) * 1000) offsets_ms=\(offsets)")
+            XCTAssertLessThan(errors.max() ?? 1, 0.0005)
+        }
+        let tempo = MetronomePlayer()
+        tempo.start(MetronomeSettings(bpm: 180, beats: 2))
+        defer { tempo.stop() }
+        let clicks = try record(tempo.audio)
+        try await Task.sleep(for: .seconds(3))
+        tempo.audio.player?.removeTap(onBus: 0)
+        tempo.stop()
+        try check(clicks.recorded, count: 8, period: 1.0 / 3)
+
+        let plan = QuickInterval(work: 1, rest: 1, rounds: 2, prepare: 2, pack: "sound_group_glass")
+        let clock = QuickIntervalPlayer(schedule: try XCTUnwrap(QuickIntervalSchedule(plan)))
+        clock.start()
+        defer { clock.close() }
+        let ticks = try record(clock.audio)
+        try await Task.sleep(for: .seconds(3.6))
+        clock.audio.player?.removeTap(onBus: 0)
+        clock.pause()
+        try check(ticks.recorded, count: 4, period: 1)
+    }
+
     // MARK: Pause and resume
 
     /// A pause stops the cue players, and nothing queued on a stopped player

@@ -22,6 +22,13 @@ nonisolated enum SoundType: String, CaseIterable, Identifiable {
     case roundStart, roundSplit, roundRest, roundFinish
     case reedStart, reedSplit, reedRest, reedFinish
 
+    case rimStart, rimSplit, rimRest, rimFinish
+    case malletStart, malletSplit, malletRest, malletFinish
+    case glassStart, glassSplit, glassRest, glassFinish
+
+    static let rimCases: [SoundType] = [.rimStart, .rimSplit, .rimRest, .rimFinish]
+    static let malletCases: [SoundType] = [.malletStart, .malletSplit, .malletRest, .malletFinish]
+    static let glassCases: [SoundType] = [.glassStart, .glassSplit, .glassRest, .glassFinish]
     static let gateCases: [SoundType] = [.gateStart, .gateSplit, .gateRest, .gateFinish]
     static let peaCases: [SoundType] = [.peaStart, .peaSplit, .peaRest, .peaFinish]
     static let roundCases: [SoundType] = [.roundStart, .roundSplit, .roundRest, .roundFinish]
@@ -45,7 +52,10 @@ nonisolated enum SoundType: String, CaseIterable, Identifiable {
         ("sound_group_round", roundCases),
         ("sound_group_reed", reedCases),
         ("sound_group_track", trackCases),
-        ("sound_group_timing", timingCases), ("sound_group_wood", woodCases)
+        ("sound_group_timing", timingCases), ("sound_group_wood", woodCases),
+        ("sound_group_glass", glassCases),
+        ("sound_group_mallet", malletCases),
+        ("sound_group_rim", rimCases)
     ]
     /// Each complete set has the same roles in playback order. The legacy
     /// collection contains individual samples, not a matched set.
@@ -91,6 +101,18 @@ nonisolated enum SoundType: String, CaseIterable, Identifiable {
         case .reedSplit: return "sound_reed_split"
         case .reedRest: return "sound_reed_rest"
         case .reedFinish: return "sound_reed_finish"
+        case .glassStart: return "sound_glass_start"
+        case .glassSplit: return "sound_glass_split"
+        case .glassRest: return "sound_glass_rest"
+        case .glassFinish: return "sound_glass_finish"
+        case .malletStart: return "sound_mallet_start"
+        case .malletSplit: return "sound_mallet_split"
+        case .malletRest: return "sound_mallet_rest"
+        case .malletFinish: return "sound_mallet_finish"
+        case .rimStart: return "sound_rim_start"
+        case .rimSplit: return "sound_rim_split"
+        case .rimRest: return "sound_rim_rest"
+        case .rimFinish: return "sound_rim_finish"
         case .coachStart: return "sound_coach_start"
         case .coachSplit: return "sound_coach_split"
         case .coachRest: return "sound_coach_rest"
@@ -140,6 +162,18 @@ nonisolated enum SoundType: String, CaseIterable, Identifiable {
         case .reedSplit: return "sound_hint_reed_split"
         case .reedRest: return "sound_hint_reed_rest"
         case .reedFinish: return "sound_hint_reed_finish"
+        case .glassStart: return "sound_hint_glass_start"
+        case .glassSplit: return "sound_hint_glass_split"
+        case .glassRest: return "sound_hint_glass_rest"
+        case .glassFinish: return "sound_hint_glass_finish"
+        case .malletStart: return "sound_hint_mallet_start"
+        case .malletSplit: return "sound_hint_mallet_split"
+        case .malletRest: return "sound_hint_mallet_rest"
+        case .malletFinish: return "sound_hint_mallet_finish"
+        case .rimStart: return "sound_hint_rim_start"
+        case .rimSplit: return "sound_hint_rim_split"
+        case .rimRest: return "sound_hint_rim_rest"
+        case .rimFinish: return "sound_hint_rim_finish"
         case .coachStart: return "sound_hint_coach_start"
         case .coachSplit: return "sound_hint_coach_split"
         case .coachRest: return "sound_hint_coach_rest"

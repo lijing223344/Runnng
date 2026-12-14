@@ -55,7 +55,7 @@ struct IntervalTrainingView: View {
             accent: DS.Colors.interval, isPaused: isGlobalPaused, isComplete: allCompleted,
             showsActivityHint: showsLiveActivityHint,
             onPause: toggleGlobalPause, onRestart: restartTraining,
-            onStop: { showConfirmStop = true }
+            onStop: { if allCompleted { dismiss() } else { showConfirmStop = true } }
         ) {
             if isCountdown {
                 countdownOverlay

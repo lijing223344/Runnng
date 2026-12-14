@@ -7,6 +7,7 @@ struct SoundSettingsView: View {
     @ObservedObject private var storage = StorageManager.shared
     @State private var settings: UserSettings = UserSettings()
     @State private var didLoad = false
+    @State private var bankFilter = ""
 
     var body: some View {
         NavigationStack {
@@ -105,7 +106,8 @@ struct SoundSettingsView: View {
             DSSectionLabel(text: "sound_library".localized)
 
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(SoundType.groups, id: \.title) { bank in
+                SoundGroupFilter(selection: $bankFilter)
+                ForEach(SoundType.groups.filter { bankFilter.isEmpty || bankFilter == $0.title }, id: \.title) { bank in
                     paletteCaption(bank.title).padding(.top, DS.Space.sm)
                     SoundPaletteList(sounds: bank.sounds)
                 }

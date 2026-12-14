@@ -6,7 +6,7 @@ final class FieldCourseAndSoundTests: XCTestCase {
     func testCueBankIsCompleteDistinctAndSafeAtBothMixerRates() throws {
         XCTAssertEqual(Set(SoundType.paletteOrder), Set(SoundType.allCases))
         XCTAssertEqual(SoundType.paletteOrder.count, SoundType.allCases.count)
-        XCTAssertEqual(SoundType.synthesizedCases.count, 36)
+        XCTAssertEqual(SoundType.synthesizedCases.count, 48)
         for rate in [44_100.0, 48_000.0] {
             let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1))
             var unique = Set<Data>()
@@ -23,6 +23,7 @@ final class FieldCourseAndSoundTests: XCTestCase {
                 let whistle = (SoundType.coachCases + SoundType.arenaCases).contains(type)
                 XCTAssertEqual(samples.map(abs).max() ?? 0, whistle ? 0.92 : 0.88, accuracy: 0.001)
                 let newPacks = SoundType.gateCases + SoundType.peaCases + SoundType.roundCases + SoundType.reedCases
+                    + SoundType.rimCases + SoundType.malletCases + SoundType.glassCases
                 if newPacks.contains(type) {
                     let onset = try XCTUnwrap(samples.firstIndex { abs($0) > 0.08 })
                     XCTAssertLessThan(Double(onset) / rate, 0.002, type.rawValue)

@@ -101,7 +101,7 @@ struct FieldTestLiveView: View {
         let rule = board.rule
         return model.athletes.map { athlete in
             TileState(athlete: athlete, finish: board.finish(of: athlete.id),
-                      warnings: board.misses(of: athlete.id).map { rule.count(in: $0) } ?? 0,
+                      warnings: board.warningCount(of: athlete.id, at: time),
                       standing: board.standing(of: athlete.id, at: time), rule: rule)
         }
     }
@@ -293,7 +293,8 @@ struct FieldTestLiveView: View {
         let unit: String = switch readout.waitsFor {
         case .lineBeep: "field_test_live_to_beep"
         case .stageEnd: "field_test_live_to_stage_end"
-        case .nextStart, .nothing: "field_test_live_to_start"
+        case .nextStart: "field_test_live_to_start"
+        case .nothing: "completed"
         }
         let line: CGFloat = side > 120 ? 10 : 6
         return ZStack {

@@ -13,6 +13,8 @@ class StorageManager: ObservableObject {
         static let trainingRecords = "training_records"; static let isLoggedIn = "is_logged_in"; static let isGuest = "is_guest"
         static let paceRunTraining = "pace_run_training"; static let intervalTraining = "interval_training_single"; static let savedPlans = "saved_plans"
         static let miniHurdleProfiles = "mini_hurdle_profiles"; static let selectedMiniHurdleProfileID = "selected_mini_hurdle_profile_id"
+        static let quickInterval = "quick_interval"
+        static let metronome = "metronome"
         static let soundCueMigration = "sound_cue_migration_v1"
         static let athletes = "athletes"; static let fieldTestResults = "field_test_results"; static let fieldTestSettings = "field_test_settings"
     }
@@ -104,6 +106,8 @@ class StorageManager: ObservableObject {
             Keys.fieldTestSettings
         ]
 
+        defaults.removeObject(forKey: scopedKey(Keys.quickInterval, userId: userId))
+        defaults.removeObject(forKey: scopedKey(Keys.metronome, userId: userId))
         for baseKey in baseKeysToDelete {
             let key = scopedKey(baseKey, userId: userId)
             defaults.removeObject(forKey: key)
@@ -610,6 +614,27 @@ class StorageManager: ObservableObject {
         return FieldTestSettings()
     }
 
+    // Device-local preferences, separate for each user and guest.
+    var quickInterval: QuickInterval {
+        get {
+            guard let data = defaults.data(forKey: scopedKey(Keys.quickInterval)),
+                  let plan = try? JSONDecoder().decode(QuickInterval.self, from: data),
+                  plan.isValid else { return QuickInterval() }
+            return plan
+        }
+        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: scopedKey(Keys.quickInterval)) }
+    }
+
+    var metronome: MetronomeSettings {
+        get {
+            guard let data = defaults.data(forKey: scopedKey(Keys.metronome)),
+                  let settings = try? JSONDecoder().decode(MetronomeSettings.self, from: data),
+                  settings.isValid else { return MetronomeSettings() }
+            return settings
+        }
+        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: scopedKey(Keys.metronome)) }
+    }
+
     // MARK: - Reset
 
     func resetForUITests() {
@@ -623,6 +648,7 @@ class StorageManager: ObservableObject {
         keysToClear.forEach { defaults.removeObject(forKey: $0) }
 
         let scopedPrefixes = [
+            "\(Keys.quickInterval)::", "\(Keys.metronome)::",
             "\(Keys.settings)::",
             "\(Keys.paceRunConfigs)::",
             "\(Keys.intervalTrainings)::",
@@ -642,6 +668,9 @@ class StorageManager: ObservableObject {
                 defaults.removeObject(forKey: key)
             }
         }
+
+        defaults.removeObject(forKey: Keys.quickInterval)
+        defaults.removeObject(forKey: Keys.metronome)
 
         // Keep clearing legacy unscoped keys for backward compatibility in tests.
         defaults.removeObject(forKey: Keys.settings)

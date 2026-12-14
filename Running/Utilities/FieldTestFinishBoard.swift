@@ -109,6 +109,15 @@ nonisolated struct FieldTestFinishBoard: Sendable {
         return (entry.missed.count, Self.consecutiveMisses(endingAt: last, in: entry.missed))
     }
 
+    /// Clear a streak as soon as the next line is reached without a mark.
+    /// A late mark for that line will restore the streak. Yo-Yo counts all misses.
+    func warningCount(of athleteID: UUID, at time: TimeInterval) -> Int {
+        guard let entry = entries[athleteID], entry.finish == nil, let last = entry.missed.max() else { return 0 }
+        if rule.counting == .total { return entry.missed.count }
+        if last + 1 < checkpoints.count, time >= checkpoints[last + 1].time { return 0 }
+        return Self.consecutiveMisses(endingAt: last, in: entry.missed)
+    }
+
     func finish(of athleteID: UUID) -> Finish? {
         entries[athleteID]?.finish
     }
@@ -163,7 +172,12 @@ nonisolated struct FieldTestFinishBoard: Sendable {
         let total = entry.missed.count
 
         if rule.count(in: (total, consecutive)) >= rule.beforeOut {
-            let finish = Finish(athleteID: athleteID, score: score(at: time, missed: entry.missed), withdrew: false)
+            // A late tap after the end chord still failed the stage in which
+            // the zone was missed. A recovery walk cannot earn that stage.
+            let result = test.kind.family == .intermittentFitness
+                ? test.score(completedSegments: checkpoints[checkpoint].segment)
+                : score(at: time, missed: entry.missed)
+            let finish = Finish(athleteID: athleteID, score: result, withdrew: false)
             entry.finish = finish
             entries[athleteID] = entry
             return .finished(finish)

@@ -308,3 +308,33 @@
 "sound_reed_finish" = "Closing horn";
 "sound_hint_reed_finish" = "A short call followed by a long blast";
 "sound_group_reed" = "Twin horn";
+
+"sound_group_rim" = "Rim click";
+"sound_rim_start" = "High rim";
+"sound_hint_rim_start" = "One bright hit";
+"sound_rim_split" = "Dry click";
+"sound_hint_rim_split" = "A short, dry pulse";
+"sound_rim_rest" = "Low double";
+"sound_hint_rim_rest" = "Two low hits to recover";
+"sound_rim_finish" = "Closing roll";
+"sound_hint_rim_finish" = "Three descending hits";
+
+"sound_group_mallet" = "Marimba";
+"sound_mallet_start" = "Rising pair";
+"sound_hint_mallet_start" = "Two rising notes";
+"sound_mallet_split" = "Single mallet";
+"sound_hint_mallet_split" = "A rounded strike";
+"sound_mallet_rest" = "Falling pair";
+"sound_hint_mallet_rest" = "Two falling notes to rest";
+"sound_mallet_finish" = "Mallet cadence";
+"sound_hint_mallet_finish" = "Three rising notes with a sustained tail";
+
+"sound_group_glass" = "Glass chimes";
+"sound_glass_start" = "Bright chime";
+"sound_hint_glass_start" = "A clear, sustained note";
+"sound_glass_split" = "Droplet";
+"sound_hint_glass_split" = "A light single note";
+"sound_glass_rest" = "Low chime";
+"sound_hint_glass_rest" = "One lower note for recovery";
+"sound_glass_finish" = "Chime cascade";
+"sound_hint_glass_finish" = "Three descending chimes";

@@ -23,7 +23,7 @@ struct FieldCourseDiagram: View {
             return "field_test_recover".localized + " " + FieldTestLook.speed(recovery) + " m   ·   2 × 20 m"
         }
         if test.kind.family == .intermittentFitness {
-            return "2 × " + FieldTestLook.speed(length / 2) + " m   ·   " + "field_test_ift_zone".localized
+            return "2 × " + FieldTestLook.speed(length / 2) + " m   ·   " + "field_test_ift_zone".localized(with: test.kind.iftZoneMetres)
         }
         return FieldTestLook.speed(length) + " m"
     }
@@ -67,7 +67,7 @@ struct FieldCourseDiagram: View {
                 }
                 if ift {
                     for point in [start, start + width / 2, finish] {
-                        let distance = width * 3 / length
+                        let distance = width * CGFloat(test.kind.iftZoneMetres) / length
                         let zone = CGRect(x: max(start, point - distance), y: y - 23,
                                           width: point == start || point == finish ? distance : 2 * distance, height: 30)
                         context.fill(Path(zone), with: .color(ink.opacity(0.16)))

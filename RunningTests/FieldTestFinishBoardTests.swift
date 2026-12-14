@@ -196,6 +196,29 @@ final class FieldTestFinishBoardTests: XCTestCase {
     // 20.93 and 27.13 s in, its end sound at 30.173; the second stage runs from
     // 45 s and beeps at 51.97, 58.83, 64.70 and 71.63.
 
+    func testLateLastZoneCannotAwardAFailedIFTStage() {
+        var board = FieldTestFinishBoard(test: ift, athleteIDs: [a])
+        board.miss(a, at: 14)
+        board.miss(a, at: 21)
+        guard case .finished(let finish) = board.miss(a, at: 30.3) else { return XCTFail() }
+        XCTAssertEqual(finish.score, .empty)
+        XCTAssertTrue(board.results(date: .now).isEmpty)
+        XCTAssertEqual(board.undo(), a)
+        XCTAssertEqual(board.standing(of: a, at: 31).finalSpeedKmh, 8)
+    }
+
+    func testOnlyConsecutiveWarningsClearWhenTheNextLineIsMade() {
+        var board = FieldTestFinishBoard(test: ift, athleteIDs: [a])
+        board.miss(a, at: 14)
+        XCTAssertEqual(board.warningCount(of: a, at: 20), 1)
+        XCTAssertEqual(board.warningCount(of: a, at: 21), 0)
+        board.miss(a, at: 21.2)
+        XCTAssertEqual(board.warningCount(of: a, at: 22), 2)
+        var ir = FieldTestFinishBoard(test: .of(.yoyoIR1), athleteIDs: [a])
+        ir.miss(a, at: 8)
+        XCTAssertEqual(ir.warningCount(of: a, at: 40), 1)
+    }
+
     func testThreeMissedZonesInARowEndTheAthleteWithThePreviousStage() {
         var board = FieldTestFinishBoard(test: ift, athleteIDs: [a, b])
 

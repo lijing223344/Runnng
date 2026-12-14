@@ -21,6 +21,7 @@ struct FieldTestSetupView: View {
     /// The only athletes to have in at first; everyone when empty.
     private let only: Set<UUID>
 
+    @ObservedObject private var sound = SoundManager.shared
     @ObservedObject private var storage = StorageManager.shared
     @AppStorage("fieldTestClassicYoYo") private var classicYoYo = true
     @State private var settings: FieldTestSettings
@@ -73,7 +74,13 @@ struct FieldTestSetupView: View {
             }
             .accessibilityIdentifier("field_test_setup_scroll")
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { startBar }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                if sound.volume == 0 { ToolMutedWarning() }
+                startBar
+            }
+            .background(DS.Colors.bg)
+        }
         .navigationTitle("field_test_title".localized)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(DS.Colors.bg, for: .navigationBar)

@@ -3,7 +3,7 @@ import AVFoundation
 /// Deterministic mono cues, rendered once into the device's playback format.
 /// All offsets are measured from the event, never from the previous note's end.
 nonisolated enum TrainingCueSynthesis {
-    private enum Voice { case pulse, bell, horn, block, coach, arena, gate, pea, round, reed }
+    private enum Voice { case pulse, bell, horn, block, coach, arena, gate, pea, round, reed, rim, mallet, glass }
 
     private struct Note {
         let offset: Double
@@ -21,6 +21,18 @@ nonisolated enum TrainingCueSynthesis {
 
     private static func score(_ type: SoundType) -> (Voice, [Note])? {
         switch type {
+        case .rimStart: return (.rim, [Note(0, 1580, 0.16)])
+        case .rimSplit: return (.rim, [Note(0, 1020, 0.070)])
+        case .rimRest: return (.rim, [Note(0, 630, 0.115), Note(0.19, 630, 0.16)])
+        case .rimFinish: return (.rim, [Note(0, 1500, 0.105), Note(0.15, 1120, 0.115), Note(0.30, 740, 0.23)])
+        case .malletStart: return (.mallet, [Note(0, 660, 0.105), Note(0.13, 990, 0.245)])
+        case .malletSplit: return (.mallet, [Note(0, 698, 0.135)])
+        case .malletRest: return (.mallet, [Note(0, 587, 0.145), Note(0.18, 440, 0.24)])
+        case .malletFinish: return (.mallet, [Note(0, 523, 0.12), Note(0.14, 659, 0.12), Note(0.28, 784, 0.40)])
+        case .glassStart: return (.glass, [Note(0, 1760, 0.42)])
+        case .glassSplit: return (.glass, [Note(0, 1318, 0.11)])
+        case .glassRest: return (.glass, [Note(0, 698, 0.52)])
+        case .glassFinish: return (.glass, [Note(0, 1568, 0.135), Note(0.16, 1175, 0.135), Note(0.32, 784, 0.37)])
         case .gateStart: return (.gate, [Note(0, 2080, 0.36)])
         case .gateSplit: return (.gate, [Note(0, 2320, 0.082)])
         case .gateRest: return (.gate, [Note(0, 1040, 0.12), Note(0.20, 1040, 0.12)])
@@ -105,6 +117,18 @@ nonisolated enum TrainingCueSynthesis {
                         let body = sin(pitch) + 0.23 * sin(2 * pitch + 0.5) + 0.14 * sin(pitch + tau * 34 * t)
                         value = tanh(1.35 * body)
                     }
+                case .rim:
+                    // Short, inharmonic shell modes with a fast falling attack.
+                    let snap = sin(phase * 2.83) + 0.55 * sin(phase * 3.91)
+                    let body = sin(phase + 1.6 * (1 - exp(-190 * t))) + 0.42 * sin(1.71 * phase)
+                    value = tanh(3 * (body * exp(-2.2 * t / note.length) + snap * exp(-115 * t)))
+                case .mallet:
+                    let bar = sin(phase) + 0.32 * sin(phase * 4.01) * exp(-28 * t)
+                    value = tanh(2.4 * bar * exp(-1.85 * t / note.length))
+                case .glass:
+                    let shimmer = sin(phase) + 0.23 * sin(phase * 1.003)
+                    let ring = sin(phase * 2.69) + 0.42 * sin(phase * 4.13)
+                    value = tanh(1.95 * (shimmer * exp(-1.6 * t / note.length) + 0.30 * ring * exp(-14 * t)))
                 case .gate:
                     // A clean piezo transducer. A quiet octave survives small speakers.
                     value = tanh(1.24 * (sin(phase) + 0.14 * sin(phase * 2)))

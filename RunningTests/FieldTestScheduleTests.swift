@@ -14,6 +14,17 @@ final class FieldTestScheduleTests: XCTestCase {
         XCTAssertEqual(planned.map(\.cue.kind), [.beep, .levelStart])
     }
 
+    func testZonesAndNextSignalExcludeSpeech() {
+        for kind in [FieldTestKind.ift28m, .ift28m10, .ift40m, .ift40m10] {
+            XCTAssertEqual(kind.iftZoneMetres, [.ift28m, .ift28m10].contains(kind) ? 2 : 3)
+            let plan = FieldTestProtocol.of(kind)
+            XCTAssertEqual(plan.progress(at: -10).timeToNextCue, 10)
+            let first = plan.segments[0]
+            XCTAssertEqual(plan.progress(at: first.endTime).timeToNextCue, first.rest)
+        }
+        XCTAssertTrue(FieldTestSchedule.plan([tone(.beep, at: 1)], from: 1.0001) { _ in 0 }.isEmpty)
+    }
+
     func testACallEndsByItsDeadlineWhenTheWindowIsGenerous() {
         let call = FieldTestCue.speech(.level("15"), from: 50.4, until: 58.5)
         let planned = FieldTestSchedule.plan([call], from: 49) { _ in 1.8 }
@@ -117,6 +128,37 @@ final class FieldTestScheduleTests: XCTestCase {
     // MARK: Clock
 
     @MainActor
+    func testOutputLossPausesTheFieldClockUntilExplicitResume() async throws {
+        let controller = FieldTestAudioController(test: .of(.ift40m), language: "en", speaks: false, sound: .shared)
+        await controller.start()
+        defer { controller.stop() }
+        NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: nil,
+                                        userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+        let stopped = await waitUntil(1) { controller.phase == .paused }
+        XCTAssertTrue(stopped)
+        let time = controller.currentTime
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(controller.currentTime, time)
+        controller.resume()
+        XCTAssertEqual(controller.phase, .running)
+        XCTAssertGreaterThanOrEqual(controller.currentTime, time)
+    }
+
+    @MainActor
+    func testTonesOnlyPreviewFinishesAfterTheOpeningSignal() async {
+        let sound = SoundManager.shared
+        let volume = sound.volume
+        sound.setVolume(0)
+        let controller = FieldTestAudioController(test: .of(.ift28m), language: "zh", speaks: false, preview: true, sound: sound)
+        defer { controller.stop(); sound.setVolume(volume) }
+        await controller.start()
+        XCTAssertEqual(controller.scheduledTones.map(\.cue.time), [0])
+        let ended = await waitUntil(3) { controller.phase == .finished }
+        XCTAssertTrue(ended)
+        XCTAssertFalse(controller.cuePlayersArePlaying)
+    }
+
+    @MainActor
     func testTimeStandsStillWhilePaused() async throws {
         let controller = FieldTestAudioController(test: .of(.yoyoIR1), language: "en", timeScale: 50,
                                                   speaks: false, sound: .shared)
@@ -136,6 +178,7 @@ final class FieldTestScheduleTests: XCTestCase {
         XCTAssertEqual(controller.currentTime, pausedAt, accuracy: 1e-9)
 
         controller.resume()
+        XCTAssertGreaterThanOrEqual(controller.currentTime, pausedAt)
         let resumed = await waitUntil(2) { controller.currentTime > pausedAt }
         XCTAssertTrue(resumed)
 

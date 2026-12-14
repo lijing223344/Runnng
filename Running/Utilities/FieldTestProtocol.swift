@@ -41,6 +41,10 @@ nonisolated enum FieldTestKind: String, CaseIterable, Identifiable, Codable, Sen
     /// The 30-15's court, in metres.
     var iftCourtLength: Double { self == .ift28m || self == .ift28m10 ? 28 : 40 }
 
+    /// Buchheit, 30-15 IFT protocol, figure 1. Both end and middle zones
+    /// shrink for the basketball court, regardless of the starting speed.
+    var iftZoneMetres: Int { iftCourtLength == 28 ? 2 : 3 }
+
     /// The beep test's court, the time allowed a turn, and the least a level lasts —
     /// which decides how many shuttles a level holds. These are the seven reference
     /// recordings' own; each was read back from its recording, shuttle by shuttle.
@@ -446,6 +450,10 @@ nonisolated struct FieldTestProtocol: Hashable, Sendable {
     }
 
     private func timeToNextCue(after time: TimeInterval) -> TimeInterval? {
-        cues.first { $0.time > time + 1e-9 }.map { $0.time - time }
+        cues.first {
+            guard $0.time > time + 1e-9 else { return false }
+            if case .speech = $0.kind { return false }
+            return true
+        }.map { $0.time - time }
     }
 }

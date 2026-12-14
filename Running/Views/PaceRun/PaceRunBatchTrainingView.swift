@@ -38,7 +38,7 @@ struct PaceRunBatchTrainingView: View {
             accent: DS.Colors.paceRun, isPaused: isGlobalPaused, isComplete: allCompleted,
             showsActivityHint: showsLiveActivityHint,
             onPause: toggleGlobalPause, onRestart: restartTraining,
-            onStop: { showConfirmStop = true }
+            onStop: { if allCompleted { dismiss() } else { showConfirmStop = true } }
         ) {
             if isCountdown {
                 countdownOverlay
