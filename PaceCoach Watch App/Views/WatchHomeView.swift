@@ -25,20 +25,26 @@ struct WatchHomeView: View {
                     }
                 }
 
-                if sortedPlans.isEmpty {
+                if connectivity.pendingCount > 0 {
+                    Label("watch_pending".localized(with: connectivity.pendingCount), systemImage: "clock")
+                        .font(.caption2)
+                        .foregroundStyle(WDS.Colors.warning)
+                        .listRowBackground(Color.clear)
+                } else if sortedPlans.isEmpty {
                     Text("watch_sync_offline".localized)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .listRowBackground(Color.clear)
                 }
                 Button {
-                    connectivity.requestPlansSync()
+                    connectivity.syncNow()
                 } label: {
                     Label("watch_sync".localized, systemImage: "arrow.triangle.2.circlepath")
                 }
                 .disabled(!connectivity.isReachable)
             }
             .navigationTitle("PaceCoach")
+            .navigationBarTitleDisplayMode(.inline)
             .onChange(of: language) { _, _ in WatchLocalizationManager.shared.refresh() }
         }
         .onAppear { connectivity.requestPlansSync() }

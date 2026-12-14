@@ -69,6 +69,17 @@ struct FieldTestSetupView: View {
                 variantSection
                 optionsRow
                 ruleSection
+                DisclosureGroup {
+                    Text("field_audio_check_detail".localized)
+                        .font(.subheadline).foregroundStyle(DS.Colors.textSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
+                } label: {
+                    Label("field_audio_check".localized, systemImage: "speaker.wave.2")
+                        .font(.subheadline.weight(.medium))
+                }
+                .tint(FieldTestLook.ink)
+                .accessibilityIdentifier("field_audio_check")
             } roster: {
                 participantsCard
             }
@@ -454,17 +465,17 @@ struct FieldTestSetupView: View {
                 .frame(height: 50)
                 .background(
                     RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                        .fill(participants.isEmpty ? DS.Colors.card : DS.Colors.textPrimary)
+                        .fill(participants.isEmpty || sound.volume == 0 ? DS.Colors.card : DS.Colors.textPrimary)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                        .stroke(participants.isEmpty ? DS.Colors.borderLight : Color.white.opacity(0.20), lineWidth: 1)
+                        .stroke(participants.isEmpty || sound.volume == 0 ? DS.Colors.borderLight : Color.white.opacity(0.20), lineWidth: 1)
                 )
-                .foregroundStyle(participants.isEmpty ? DS.Colors.textTertiary : DS.Colors.bg)
+                .foregroundStyle(participants.isEmpty || sound.volume == 0 ? DS.Colors.textTertiary : DS.Colors.bg)
                 .contentShape(Rectangle())
         }
         .buttonStyle(ScaleButtonStyle())
-        .disabled(participants.isEmpty)
+        .disabled(participants.isEmpty || sound.volume == 0)
         .frame(maxWidth: 640)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, DS.Space.page)
@@ -521,7 +532,7 @@ struct FieldTestSetupView: View {
     }
 
     private func start() {
-        guard !participants.isEmpty else { return }
+        guard !participants.isEmpty, sound.volume > 0 else { return }
         stopPreview()
         var next = settings
         next.lastKind = kind

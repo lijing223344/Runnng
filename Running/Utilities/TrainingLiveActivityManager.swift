@@ -1,5 +1,6 @@
 import Foundation
 import ActivityKit
+import Combine
 import UIKit
 import os.log
 
@@ -27,6 +28,8 @@ final class TrainingLiveActivityManager {
 
     private var activity: Activity<TrainingActivityAttributes>?
     private var activityTrainingID: String?
+    private var audioObserver: AnyCancellable?
+    private var lostAudio = false
     private var lastState: TrainingActivityAttributes.ContentState?
     private var pendingUpdate: Task<Void, Never>?
     private var willTerminateObserver: NSObjectProtocol?
@@ -34,6 +37,11 @@ final class TrainingLiveActivityManager {
 
     private init() {
         registerLifecycleObservers()
+        audioObserver = SoundManager.shared.$audioInterrupted.removeDuplicates().sink { [weak self] lost in
+            guard let self else { return }
+            self.lostAudio = lost
+            if let state = self.lastState { self.update(state) }
+        }
         let leftovers = Activity<TrainingActivityAttributes>.activities
         Task { await sweepOrphanedActivities(leftovers) }
     }
@@ -50,7 +58,15 @@ final class TrainingLiveActivityManager {
         begin(trainingID: trainingID.uuidString, state: state)
     }
 
-    func begin(trainingID: String, state: TrainingActivityAttributes.ContentState) {
+    private func decorate(_ state: TrainingActivityAttributes.ContentState) -> TrainingActivityAttributes.ContentState {
+        var copy = state
+        copy.staleWarning = "activity_stale".localized
+        copy.audioWarning = lostAudio && !state.isPaused && !state.isComplete ? "activity_audio".localized : nil
+        return copy
+    }
+
+    func begin(trainingID: String, state raw: TrainingActivityAttributes.ContentState) {
+        let state = decorate(raw)
         guard isEnabled else {
             log.notice("Live Activities disabled by system settings")
             return
@@ -91,8 +107,10 @@ final class TrainingLiveActivityManager {
     /// pause/complete flag, colour or a 10% progress step is sent. The clock
     /// itself is rendered by `Text(timerInterval:)` inside the widget, which
     /// means a quiet second never touches the island and it cannot wobble.
-    func update(_ state: TrainingActivityAttributes.ContentState) {
-        guard let activity, state.needsUpdate(after: lastState) else { return }
+    func update(_ raw: TrainingActivityAttributes.ContentState) {
+        guard let activity else { return }
+        let state = decorate(raw)
+        guard state.needsUpdate(after: lastState) else { return }
         lastState = state
         let previous = pendingUpdate
         let content = ActivityContent(state: state, staleDate: staleDate(for: state))
@@ -183,6 +201,7 @@ extension TrainingActivityAttributes.ContentState {
             || kindLabel != previous.kindLabel || planTitle != previous.planTitle
             || phaseLabel != previous.phaseLabel || detailLabel != previous.detailLabel
             || stepLabel != previous.stepLabel || compactLabel != previous.compactLabel
+            || audioWarning != previous.audioWarning
             || statusLabel != previous.statusLabel || accentHex != previous.accentHex
             || Int(progress * 10) != Int(previous.progress * 10)
     }

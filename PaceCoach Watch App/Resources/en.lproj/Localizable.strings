@@ -338,3 +338,6 @@
 "sound_hint_glass_rest" = "One lower note for recovery";
 "sound_glass_finish" = "Chime cascade";
 "sound_hint_glass_finish" = "Three descending chimes";
+
+"watch_audio_lost" = "Timing · audio lost";
+"watch_pending" = "Workouts pending: %d";

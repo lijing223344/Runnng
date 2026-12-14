@@ -8,11 +8,13 @@
 
 /* Begin PBXBuildFile section */
 		83BCF3C9A0BD433E8A040A02 /* WatchTrainingTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83BCF3C9A0BD433E8A040A00 /* WatchTrainingTimeline.swift */; };
+		7A6A18E4EF0943C999AB3212 /* TrainingAudioSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A6A18E4EF0943C999AB3210 /* TrainingAudioSession.swift */; };
 		83BCF3C9A0BD433E8A040B02 /* TrainingPlanRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83BCF3C9A0BD433E8A040B00 /* TrainingPlanRules.swift */; };
 		83BCF3C9A0BD433E8A040C02 /* TrainingRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83BCF3C9A0BD433E8A040C00 /* TrainingRecord.swift */; };
 		83BCF3C9A0BD433E8A040D02 /* SoundType.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83BCF3C9A0BD433E8A040D00 /* SoundType.swift */; };
 		83BCF3C9A0BD433E8A040E02 /* TrainingCueSynthesis.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83BCF3C9A0BD433E8A040E00 /* TrainingCueSynthesis.swift */; };
 		83BCF3C9A0BD433E8A040A01 /* WatchTrainingTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83BCF3C9A0BD433E8A040A00 /* WatchTrainingTimeline.swift */; };
+		7A6A18E4EF0943C999AB3211 /* TrainingAudioSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A6A18E4EF0943C999AB3210 /* TrainingAudioSession.swift */; };
 		83BCF3C9A0BD433E8A040B01 /* TrainingPlanRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83BCF3C9A0BD433E8A040B00 /* TrainingPlanRules.swift */; };
 		83BCF3C9A0BD433E8A040C01 /* TrainingRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83BCF3C9A0BD433E8A040C00 /* TrainingRecord.swift */; };
 		83BCF3C9A0BD433E8A040D01 /* SoundType.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83BCF3C9A0BD433E8A040D00 /* SoundType.swift */; };
@@ -102,6 +104,7 @@
 
 /* Begin PBXFileReference section */
 		83BCF3C9A0BD433E8A040A00 /* WatchTrainingTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchTrainingTimeline.swift; sourceTree = "<group>"; };
+		7A6A18E4EF0943C999AB3210 /* TrainingAudioSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrainingAudioSession.swift; sourceTree = "<group>"; };
 		83BCF3C9A0BD433E8A040B00 /* TrainingPlanRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrainingPlanRules.swift; sourceTree = "<group>"; };
 		83BCF3C9A0BD433E8A040C00 /* TrainingRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrainingRecord.swift; sourceTree = "<group>"; };
 		83BCF3C9A0BD433E8A040D00 /* SoundType.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundType.swift; sourceTree = "<group>"; };
@@ -203,6 +206,7 @@
 			isa = PBXGroup;
 			children = (
 				83BCF3C9A0BD433E8A040A00 /* WatchTrainingTimeline.swift */,
+				7A6A18E4EF0943C999AB3210 /* TrainingAudioSession.swift */,
 				83BCF3C9A0BD433E8A040B00 /* TrainingPlanRules.swift */,
 				83BCF3C9A0BD433E8A040C00 /* TrainingRecord.swift */,
 				83BCF3C9A0BD433E8A040D00 /* SoundType.swift */,
@@ -485,6 +489,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				83BCF3C9A0BD433E8A040A01 /* WatchTrainingTimeline.swift in Sources */,
+				7A6A18E4EF0943C999AB3211 /* TrainingAudioSession.swift in Sources */,
 				83BCF3C9A0BD433E8A040B01 /* TrainingPlanRules.swift in Sources */,
 				83BCF3C9A0BD433E8A040C01 /* TrainingRecord.swift in Sources */,
 				83BCF3C9A0BD433E8A040D01 /* SoundType.swift in Sources */,
@@ -498,6 +503,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				83BCF3C9A0BD433E8A040A02 /* WatchTrainingTimeline.swift in Sources */,
+				7A6A18E4EF0943C999AB3212 /* TrainingAudioSession.swift in Sources */,
 				83BCF3C9A0BD433E8A040B02 /* TrainingPlanRules.swift in Sources */,
 				83BCF3C9A0BD433E8A040C02 /* TrainingRecord.swift in Sources */,
 				83BCF3C9A0BD433E8A040D02 /* SoundType.swift in Sources */,

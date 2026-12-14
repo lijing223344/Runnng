@@ -10,7 +10,9 @@ class WatchConnectivityManager: NSObject, ObservableObject {
     @Published var receivedPlans: [SavedPlan] = []
     @Published var isReachable: Bool = false
 
-    /// P3: Queue of records that failed to send to iPhone
+    @Published private(set) var pendingCount = 0
+
+    /// Keep a durable copy until the phone confirms its write.
     private var pendingRecords: [TrainingRecord] = []
     private let pendingKey = "watch_pending_records"
     private let pendingQueue = DispatchQueue(label: "com.pacecoach.pending-records")
@@ -52,11 +54,14 @@ class WatchConnectivityManager: NSObject, ObservableObject {
         guard let data = UserDefaults.standard.data(forKey: pendingKey),
               let records = try? JSONDecoder().decode([TrainingRecord].self, from: data) else { return }
         pendingRecords = records
+        pendingCount = records.count
     }
 
     private func savePendingRecords() {
         guard let data = try? JSONEncoder().encode(pendingRecords) else { return }
         UserDefaults.standard.set(data, forKey: pendingKey)
+        let count = pendingRecords.count
+        DispatchQueue.main.async { [weak self] in self?.pendingCount = count }
     }
 
     private func addPendingRecord(_ record: TrainingRecord) {
@@ -68,24 +73,29 @@ class WatchConnectivityManager: NSObject, ObservableObject {
         }
     }
 
-    private func removePendingRecord(_ record: TrainingRecord) {
+    private func removePendingRecord(_ id: UUID) {
         pendingQueue.async { [weak self] in
             guard let self else { return }
-            self.pendingRecords.removeAll { $0.id == record.id }
+            guard let index = self.pendingRecords.firstIndex(where: { $0.id == id }) else { return }
+            self.pendingRecords.remove(at: index)
             self.savePendingRecords()
         }
     }
 
     /// Retry sending all pending records when iPhone becomes reachable
+    func syncNow() {
+        requestPlansSync()
+        if isReachable { flushPendingRecords() }
+    }
+
     private func flushPendingRecords() {
         pendingQueue.async { [weak self] in
             guard let self else { return }
             let records = self.pendingRecords
             guard !records.isEmpty else { return }
-            // Keep the durable copy until the phone acknowledges the record
-            // or WatchConnectivity accepts it for background delivery.
+            // A transfer queued by the OS is not a write receipt from the phone.
             for record in records {
-                self.sendTrainingRecord(record)
+                self.transmit(record)
             }
         }
     }
@@ -93,29 +103,29 @@ class WatchConnectivityManager: NSObject, ObservableObject {
     // MARK: - Send Training Record to iPhone
 
     func sendTrainingRecord(_ record: TrainingRecord) {
-        guard WCSession.default.activationState == .activated else {
-            addPendingRecord(record)
-            return
+        addPendingRecord(record)
+        transmit(record)
+    }
+
+    private func transmit(_ record: TrainingRecord) {
+        let session = WCSession.default
+        guard session.activationState == .activated,
+              let data = try? JSONEncoder().encode(record) else { return }
+        let message: [String: Any] = ["type": "training_record", "id": record.id.uuidString, "data": data]
+        func enqueueOnce() {
+            guard session.activationState == .activated,
+                  !session.outstandingUserInfoTransfers.contains(where: {
+                      $0.userInfo["id"] as? String == record.id.uuidString
+                  }) else { return }
+            session.transferUserInfo(message)
         }
-        guard let data = try? JSONEncoder().encode(record) else { return }
-        let message: [String: Any] = [
-            "type": "training_record",
-            "data": data
-        ]
-        if WCSession.default.isReachable {
-            addPendingRecord(record)
-            WCSession.default.sendMessage(message, replyHandler: { [weak self] reply in
+        if session.isReachable {
+            session.sendMessage(message, replyHandler: { [weak self] reply in
                 guard reply["status"] as? String == "ok" else { return }
-                self?.removePendingRecord(record)
-            }) { [weak self] _ in
-                // P1 fix: sendMessage failed, fall back to transferUserInfo
-                WCSession.default.transferUserInfo(message)
-                self?.removePendingRecord(record)
-            }
+                self?.removePendingRecord(record.id)
+            }, errorHandler: { _ in enqueueOnce() })
         } else {
-            // Not reachable — queue via transferUserInfo (guaranteed delivery)
-            WCSession.default.transferUserInfo(message)
-            removePendingRecord(record)
+            enqueueOnce()
         }
     }
 
@@ -302,6 +312,10 @@ extension WatchConnectivityManager: WCSessionDelegate {
         }
 
         switch type {
+        case "record_saved":
+            if let raw = message["id"] as? String, let id = UUID(uuidString: raw) {
+                removePendingRecord(id)
+            }
         case "sync_plans":
             applyPlans(from: message)
         case "sync_language":

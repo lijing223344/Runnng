@@ -43,7 +43,6 @@ struct MetronomeView: View {
     @ObservedObject private var sound = SoundManager.shared
     @State private var dragging = false
     @State private var tapRevision = 0
-    @State private var interrupted = false
     @Environment(\.horizontalSizeClass) private var sizeClass
     private let ink = DS.Colors.model400Ink
 
@@ -116,13 +115,12 @@ struct MetronomeView: View {
         .background(DS.Colors.bg.ignoresSafeArea())
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
-                if player.unavailable || interrupted {
-                    Text((interrupted ? "tool_interrupted" : "tool_unavailable").localized)
+                if player.unavailable || (player.playing && sound.audioInterrupted) {
+                    Text((player.playing ? "tool_interrupted" : "tool_unavailable").localized)
                         .font(.subheadline).foregroundStyle(DS.Colors.warning)
                 } else if sound.volume == 0 { ToolMutedWarning() }
                 ToolAction(title: (player.playing ? "stop" : "start_training").localized,
                            icon: player.playing ? "stop.fill" : "play.fill", id: "tempo_play") {
-                    interrupted = false
                     player.playing ? player.stop() : player.start(settings)
                 }
             }
@@ -130,9 +128,6 @@ struct MetronomeView: View {
         }
         .onChange(of: settings) { _, _ in if !dragging { update() } }
         .onChange(of: dragging) { _, moving in if !moving { update() } }
-        .onReceive(TrainingToolAudio.interruptions) {
-            if player.playing { player.stop(); interrupted = true }
-        }
         .onDisappear { player.stop() }
     }
 
@@ -177,7 +172,7 @@ struct MetronomeView: View {
 
     private var pulses: some View {
         TimelineView(.animation(minimumInterval: 1 / 30, paused: !player.playing)) { _ in
-            let beat = player.beat(at: FieldTestHostClock.now)
+            let beat = player.beat(at: FieldTestHostClock.continuous)
             let count = settings.beats == 1 ? 4 : settings.beats
             HStack(spacing: 8) {
                 ForEach(0..<count, id: \.self) { index in

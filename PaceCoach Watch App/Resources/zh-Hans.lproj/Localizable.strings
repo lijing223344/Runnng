@@ -338,3 +338,6 @@
 "sound_hint_glass_rest" = "一声低音转入恢复";
 "sound_glass_finish" = "风铃三连音";
 "sound_hint_glass_finish" = "三声依次下降";
+
+"watch_audio_lost" = "计时中 · 声音中断";
+"watch_pending" = "待同步训练 %d 条";

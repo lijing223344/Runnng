@@ -1022,6 +1022,16 @@
 "tempo_tap" = "跟着步频点按";
 "tool_muted" = "应用已静音，调节音量";
 "tool_unavailable" = "音频不可用，请检查输出后重试";
-"tool_interrupted" = "音频已中断，点开始重新播放";
 "sound_all_banks" = "全部音效";
 "sound_jump" = "选择音效组";
+
+"tool_interrupted" = "声音中断，计时继续";
+"activity_audio" = "声音中断";
+"activity_stale" = "请打开应用确认进度";
+"field_gap_title" = "有 %d 段音频中断，计时未停";
+"field_gap_cues" = "可能漏响 %d 次";
+"field_gap_review" = "时间从起跑算起。请结合现场情况核对成绩，已过的提示音不会补播。";
+"field_audio_check" = "测试前检查声音";
+"field_audio_check_detail" = "试听并确认场地远端能听清，关闭音乐。建议开启专注模式，关闭重复来电，来电显示选择横幅。全屏来电或接听可能影响声音。计时会继续，声音恢复后从下一声接上。";
+"activity_run_block" = "跑段";
+"activity_rest_block" = "休息段";

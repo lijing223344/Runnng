@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import OSLog
 import WatchKit
 
@@ -10,7 +11,7 @@ import WatchKit
 /// AirPods route change) or resets media services. Without re-activating the
 /// session the engine can never be restarted, which leaves the training UI
 /// ticking while every cue is silently dropped.
-class WatchSoundManager {
+class WatchSoundManager: ObservableObject {
     static let shared = WatchSoundManager()
 
     // `var` rather than `let`: after a media-services reset every AVAudio
@@ -31,7 +32,10 @@ class WatchSoundManager {
     private var isPrepared = false
     private var isAudioAvailable = true
 
-    private var sessionObservers: [NSObjectProtocol] = []
+    private var observer: AnyCancellable?
+    @Published private(set) var audioInterrupted = false
+    private var servicesLost = false
+    private var retry: DispatchWorkItem?
     private let keepAliveSampleAmplitude: Float = 0.00008
     private var keepAlivePlayer: AVAudioPlayerNode?
     private var keepAliveBuffer: AVAudioPCMBuffer?
@@ -53,12 +57,6 @@ class WatchSoundManager {
         }
     }
 
-    deinit {
-        for observer in sessionObservers {
-            NotificationCenter.default.removeObserver(observer)
-        }
-    }
-
     // MARK: - Setup (lazy)
 
     private func ensurePrepared() {
@@ -71,22 +69,12 @@ class WatchSoundManager {
     }
 
     private func setupAudioSession() {
-        let session = AVAudioSession.sharedInstance()
         do {
-            // A2DP is the watchOS-supported option that keeps a paired AirPods
-            // route from swallowing the cue. HFP/AirPlay are iOS-only here.
-            try session.setCategory(
-                .playback,
-                mode: .default,
-                options: [.allowBluetoothA2DP]
-            )
+            try TrainingAudioSession.configure(training: runtimeSupportRefCount > 0)
+            audioInterrupted = false
         } catch {
-            logError("WatchSoundManager: setCategory failed: \(error)")
-        }
-        do {
-            try session.setActive(true)
-        } catch {
-            logError("WatchSoundManager: setActive failed: \(error)")
+            audioInterrupted = true
+            logError("WatchSoundManager: audio unavailable: \(error)")
         }
     }
 
@@ -104,69 +92,56 @@ class WatchSoundManager {
             engine.connect(player, to: mixer, format: audioFormat)
             playerPool.append(player)
         }
+        guard !audioInterrupted else { return }
         do { try engine.start() } catch {
             logError("WatchSoundManager: initial engine start failed: \(error)")
         }
     }
 
     private func registerAudioSessionObservers() {
-        guard sessionObservers.isEmpty else { return }
-        let center = NotificationCenter.default
-
-        let interruption = center.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
+        guard observer == nil else { return }
+        observer = TrainingAudioSession.events.sink { [weak self] event in
             guard let self else { return }
-            let rawType = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) ?? 0
-            let type = AVAudioSession.InterruptionType(rawValue: rawType) ?? .ended
-            switch type {
-            case .began:
-                break
-            case .ended:
-                let options = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
-                let shouldResume = options & AVAudioSession.InterruptionOptions.shouldResume.rawValue != 0
-                guard shouldResume else { return }
-                self.recoverAudioAfterInterruption()
-            @unknown default:
-                self.recoverAudioAfterInterruption()
+            switch event {
+            case .lost:
+                self.audioInterrupted = true
+                if !self.servicesLost { self.resetPlayerPool() }
+                self.retryLater()
+            case .servicesLost:
+                self.servicesLost = true
+                self.audioInterrupted = true
+            case .ended, .route:
+                if !self.servicesLost {
+                    self.resetPlayerPool()
+                    self.audioInterrupted = true
+                    self.recoverIfNeeded()
+                }
+            case .reset:
+                self.servicesLost = false
+                self.rebuildAfterMediaServicesReset()
             }
         }
-
-        let routeChange = center.addObserver(
-            forName: AVAudioSession.routeChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            guard let self, self.runtimeSupportRefCount > 0 else { return }
-            // A route notification alone does not invalidate playing nodes.
-            // Resetting the pool here truncates the current whistle.
-            self.ensureEngineRunning()
-            self.startKeepAlivePlayback()
-        }
-
-        let mediaReset = center.addObserver(
-            forName: AVAudioSession.mediaServicesWereResetNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            guard let self else { return }
-            self.rebuildAfterMediaServicesReset()
-        }
-
-        sessionObservers = [interruption, routeChange, mediaReset]
     }
 
-    /// Re-establish the audio session and player state after an interruption.
-    private func recoverAudioAfterInterruption() {
-        guard isAudioAvailable, runtimeSupportRefCount > 0 else { return }
-        setupAudioSession()
-        resetPlayerPool()
-        ensureEngineRunning()
-        if runtimeSupportRefCount > 0 {
-            startKeepAlivePlayback()
+    private func retryLater() {
+        retry?.cancel()
+        guard runtimeSupportRefCount > 0 else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard WKApplication.shared().applicationState == .active else { return }
+            self?.recoverIfNeeded()
         }
+        retry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+    }
+
+    func recoverIfNeeded() {
+        guard isAudioAvailable, runtimeSupportRefCount > 0, !servicesLost,
+              audioInterrupted || !engine.isRunning else { return }
+        setupAudioSession()
+        guard !audioInterrupted else { retryLater(); return }
+        ensureEngineRunning()
+        audioInterrupted = !engine.isRunning
+        if audioInterrupted { retryLater() } else { startKeepAlivePlayback() }
     }
 
     /// Media services were reset: every AVAudio object is invalid, so the whole
@@ -202,7 +177,7 @@ class WatchSoundManager {
     }
 
     private func ensureEngineRunning() {
-        guard isAudioAvailable else { return }
+        guard isAudioAvailable, !audioInterrupted else { return }
         guard !engine.isRunning else { return }
         do {
             try engine.start()
@@ -322,7 +297,7 @@ class WatchSoundManager {
         let clamped = max(0, min(1, newVolume))
         volume = clamped
         UserDefaults.standard.set(clamped, forKey: volumeKey)
-        if isPrepared {
+        if isPrepared, !servicesLost {
             mixer.outputVolume = clamped
         }
     }
@@ -332,7 +307,7 @@ class WatchSoundManager {
     /// Keep the engine ready between widely spaced cues during a workout.
     func beginTrainingRuntimeSupport() {
         runtimeSupportRefCount += 1
-        guard isAudioAvailable else { return }
+        guard isAudioAvailable, !servicesLost else { return }
         if isPrepared { setupAudioSession() } else { ensurePrepared() }
         ensureEngineRunning()
         startKeepAlivePlayback()
@@ -341,7 +316,10 @@ class WatchSoundManager {
     func endTrainingRuntimeSupport() {
         runtimeSupportRefCount = max(0, runtimeSupportRefCount - 1)
         guard runtimeSupportRefCount == 0 else { return }
-        stopKeepAlivePlayback()
+        retry?.cancel()
+        retry = nil
+        if !servicesLost { stopKeepAlivePlayback() }
+        TrainingAudioSession.endTraining()
         Logger(subsystem: "com.pacecoach.watch", category: "sound").debug("Workout audio support ended")
     }
 
@@ -366,8 +344,9 @@ class WatchSoundManager {
     }
 
     private func startKeepAlivePlayback() {
+        guard !servicesLost else { return }
         ensureEngineRunning()
-        guard engine.isRunning else { return }
+        guard !audioInterrupted, engine.isRunning else { audioInterrupted = true; retryLater(); return }
         makeKeepAlivePlayerIfNeeded()
         makeKeepAliveBufferIfNeeded()
         guard let player = keepAlivePlayer, let buffer = keepAliveBuffer else { return }
@@ -385,7 +364,7 @@ class WatchSoundManager {
     private func scheduleBuffer(_ key: String) {
         guard isAudioAvailable else { return }
         ensurePrepared()
-        guard !playerPool.isEmpty else { return }
+        guard !playerPool.isEmpty, !audioInterrupted else { return }
 
         // Do not re-activate the session on every cue — setCategory/setActive on
         // the main thread is a documented hang risk, and the keep-alive stream

@@ -10,13 +10,18 @@ class SoundManager: ObservableObject {
     @Published var volume: Float = 1.0   // max by default
     @Published var vibrationEnabled: Bool = true
 
-    private let engine      = AVAudioEngine()
-    private let mixer       = AVAudioMixerNode()
-    private let audioQueue  = DispatchQueue(label: "com.pacecoach.audio-recovery", qos: .userInitiated)
+    private var engine      = AVAudioEngine()
+    private var mixer       = AVAudioMixerNode()
+    private var requiresActivation = false
     private let sampleRate: Double = 44_100
     private var cache: [String: AVAudioPCMBuffer] = [:]
     private let audioFormat: AVAudioFormat
-    private var audioSessionObservers: [NSObjectProtocol] = []
+    @Published private(set) var audioInterrupted = false
+    private var observers = Set<AnyCancellable>()
+    private var retry: Task<Void, Never>?
+    private var servicesLost = false
+    private var cuePlayers = NSHashTable<AVAudioPlayerNode>.weakObjects()
+    private var hasConsumers: Bool { runtimeSupportRefCount > 0 || cuePlayers.count > 0 }
     private let isAudioDisabled: Bool
     private let isDebugLoggingEnabled: Bool
     private let shouldThrottleSimulatorAudio: Bool
@@ -54,11 +59,10 @@ class SoundManager: ObservableObject {
 
     private func setupAudioSession() {
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default,
-                                    options: [.allowBluetoothA2DP, .allowBluetoothHFP, .allowAirPlay])
-            try session.setActive(true)
+            try TrainingAudioSession.configure(training: runtimeSupportRefCount > 0)
+            requiresActivation = false
         } catch {
+            requiresActivation = true
             debugLog("SoundManager: failed to configure audio session: \(error)")
         }
     }
@@ -67,90 +71,103 @@ class SoundManager: ObservableObject {
         engine.attach(mixer)
         engine.connect(mixer, to: engine.mainMixerNode, format: audioFormat)
         engine.mainMixerNode.outputVolume = volume
-        do {
-            try engine.start()
-        } catch {
-            debugLog("SoundManager: failed to start audio engine: \(error)")
-        }
+        ensureEngineRunning()
         setupPlayerPool()
     }
 
     private func registerAudioSessionObservers() {
-        let center = NotificationCenter.default
-        let interruption = center.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
+        guard observers.isEmpty else { return }
+        TrainingAudioSession.events.sink { [weak self] event in
             guard let self else { return }
-            let rawType = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) ?? 0
-            let type = AVAudioSession.InterruptionType(rawValue: rawType) ?? .ended
-            switch type {
-            case .began:
-                // Another audio app took the session over. Nothing to do on the
-                // main thread; recovery happens when the interruption ends.
-                break
+            switch event {
+            case .lost:
+                self.markUnavailable()
+                // Some apps relinquish output without an ended event. Only
+                // retry in the foreground, and let iOS arbitrate the session.
+                self.retry?.cancel()
+                self.retry = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                    guard UIApplication.shared.applicationState == .active else { return }
+                    self?.recoverIfNeeded()
+                }
+            case .servicesLost:
+                self.servicesLost = true
+                self.markUnavailable()
+            case .reset:
+                // The old graph is invalid. Do not call stop() on its nodes.
+                self.servicesLost = true
+                self.markUnavailable()
+                self.playerPool.removeAll()
+                self.keepAlivePlayer = nil
+                self.keepAliveBuffer = nil
+                self.engine = AVAudioEngine()
+                self.mixer = AVAudioMixerNode()
+                self.cache.removeAll()
+                self.isPrepared = false
+                self.servicesLost = false
+                self.recoverIfNeeded()
+            case .route:
+                self.markUnavailable()
+                self.recoverIfNeeded()
             case .ended:
-                // Honor the system's resume hint instead of blindly restarting.
-                let options = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
-                let shouldResume = options & AVAudioSession.InterruptionOptions.shouldResume.rawValue != 0
-                guard shouldResume else { return }
-                self.recoverAudioAfterInterruption()
-            @unknown default:
-                self.recoverAudioAfterInterruption()
+                self.recoverIfNeeded()
+            }
+        }.store(in: &observers)
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in self?.recoverIfNeeded() }.store(in: &observers)
+    }
+
+    private func markUnavailable() {
+        requiresActivation = true
+        if !servicesLost { resetPlayerPool() }
+        if !audioInterrupted { audioInterrupted = true }
+    }
+
+    /// A call may end without an ended notification. Retry on foreground and
+    /// after transient activation failures, only while a training still exists.
+    private func recoverIfNeeded() {
+        guard hasConsumers, !servicesLost, !trainingAudioReady else { return }
+        markUnavailable()
+        _ = restoreTrainingAudio()
+    }
+
+    /// Catch an audio graph that stopped without an interruption notification.
+    func checkTrainingAudio() {
+        guard !audioInterrupted, !trainingAudioReady else { return }
+        recoverIfNeeded()
+    }
+
+    var trainingAudioReady: Bool {
+        isAudioDisabled || (isPrepared && !requiresActivation && engine.isRunning)
+    }
+
+    func restoreTrainingAudio() -> Bool {
+        guard !isAudioDisabled else { return true }
+        guard !servicesLost else { return false }
+        retry?.cancel()
+        retry = nil
+        if !isPrepared { ensurePrepared() } else { setupAudioSession() }
+        if !requiresActivation {
+            ensureEngineRunning()
+            if runtimeSupportRefCount > 0 { startKeepAlivePlayback() }
+        }
+        if trainingAudioReady {
+            if audioInterrupted { audioInterrupted = false }
+            return true
+        }
+        markUnavailable()
+        if hasConsumers {
+            retry = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                self?.recoverIfNeeded()
             }
         }
-
-        let routeChange = center.addObserver(
-            forName: AVAudioSession.routeChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            guard let self else { return }
-            self.audioQueue.async {
-                self.ensureEngineRunning()
-                if self.runtimeSupportRefCount > 0 {
-                    self.startKeepAlivePlayback()
-                }
-            }
-        }
-
-        let mediaReset = center.addObserver(
-            forName: AVAudioSession.mediaServicesWereResetNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            guard let self else { return }
-            self.audioQueue.async {
-                self.setupAudioSession()
-                self.resetPlayerPool()
-                self.ensureEngineRunning()
-                self.prebakeAllSounds()
-                if self.runtimeSupportRefCount > 0 {
-                    self.startKeepAlivePlayback()
-                }
-            }
-        }
-
-        let didEnterBackground = center.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            guard let self, self.runtimeSupportRefCount > 0 else { return }
-            self.audioQueue.async {
-                self.setupAudioSession()
-                self.ensureEngineRunning()
-                self.startKeepAlivePlayback()
-            }
-        }
-
-        audioSessionObservers = [interruption, routeChange, mediaReset, didEnterBackground]
+        return false
     }
 
     func setVolume(_ v: Float) {
         volume = max(0, min(1, v))
-        if isPrepared {
+        if isPrepared, !servicesLost {
             engine.mainMixerNode.outputVolume = volume
         }
     }
@@ -169,8 +186,7 @@ class SoundManager: ObservableObject {
         // Match previews, including the coach's choice of vibration-only training.
         updateIdleTimerDisabled(true)
         guard !isAudioDisabled else { return }
-        ensurePrepared()
-        startKeepAlivePlayback()
+        _ = restoreTrainingAudio()
     }
 
     func endTrainingRuntimeSupport() {
@@ -178,7 +194,10 @@ class SoundManager: ObservableObject {
         guard runtimeSupportRefCount == 0 else { return }
         updateIdleTimerDisabled(false)
         guard !isAudioDisabled else { return }
+        retry?.cancel()
+        retry = nil
         stopKeepAlivePlayback()
+        TrainingAudioSession.endTraining()
     }
 
     // MARK: - Pre-bake
@@ -304,19 +323,20 @@ class SoundManager: ObservableObject {
     /// nil when audio is disabled (UI tests) or the engine will not start.
     func makeCuePlayer() -> AVAudioPlayerNode? {
         guard !isAudioDisabled else { return nil }
-        ensurePrepared()
-        ensureEngineRunning()
-        guard engine.isRunning else { return nil }
+        if !trainingAudioReady, !restoreTrainingAudio() { return nil }
         let player = AVAudioPlayerNode()
         engine.attach(player)
         engine.connect(player, to: mixer, format: audioFormat)
         player.play()
+        cuePlayers.add(player)
         return player
     }
 
     /// Stops and detaches a node made by `makeCuePlayer()`.
     func releaseCuePlayer(_ player: AVAudioPlayerNode?) {
         guard let player else { return }
+        cuePlayers.remove(player)
+        guard !servicesLost, player.engine === engine else { return }
         player.stop()
         engine.detach(player)
     }
@@ -325,9 +345,7 @@ class SoundManager: ObservableObject {
     /// the engine behind it running: an interruption may have taken it down
     /// while the test was held.
     func resumeCuePlayer(_ player: AVAudioPlayerNode?) -> Bool {
-        guard let player else { return false }
-        ensureEngineRunning()
-        guard engine.isRunning else { return false }
+        guard let player, !servicesLost, player.engine === engine, trainingAudioReady || restoreTrainingAudio() else { return false }
         player.play()
         return player.isPlaying
     }
@@ -379,7 +397,7 @@ class SoundManager: ObservableObject {
     }
 
     private func stopKeepAlivePlayback() {
-        keepAlivePlayer?.stop()
+        if !servicesLost { keepAlivePlayer?.stop() }
     }
 
     // MARK: - Schedule
@@ -387,6 +405,12 @@ class SoundManager: ObservableObject {
     private func scheduleBuffer(_ key: String) {
         guard !isAudioDisabled else { return }
         if shouldDropCue(for: key) { return }
+        if runtimeSupportRefCount > 0 {
+            checkTrainingAudio()
+            guard trainingAudioReady else { return }
+        } else if requiresActivation {
+            guard restoreTrainingAudio() else { return }
+        }
         ensurePrepared()
         guard !playerPool.isEmpty else { return }
         ensureEngineRunning()
@@ -411,7 +435,7 @@ class SoundManager: ObservableObject {
     }
 
     private func ensureEngineRunning() {
-        guard !isAudioDisabled else { return }
+        guard !isAudioDisabled, !requiresActivation else { return }
         guard !engine.isRunning else { return }
         do {
             try engine.start()
@@ -420,28 +444,13 @@ class SoundManager: ObservableObject {
         }
     }
 
-    /// Rebuild the session/engine after an interruption ends. The engine and
-    /// its player pool were torn down by the system while another app held
-    /// audio; resetting the pool and restarting off the main thread keeps the
-    /// 60 fps timer from stalling when the user switches back to PaceCoach.
-    private func recoverAudioAfterInterruption() {
-        audioQueue.async { [weak self] in
-            guard let self else { return }
-            self.setupAudioSession()
-            self.resetPlayerPool()
-            self.ensureEngineRunning()
-            if self.runtimeSupportRefCount > 0 {
-                self.startKeepAlivePlayback()
-            }
-        }
-    }
-
-    /// Stop and detach every pooled player so stale scheduled buffers do not
+    /// Stop every pooled and scheduled player so stale scheduled buffers do not
     /// fire against a restarted engine after an interruption.
     private func resetPlayerPool() {
         for player in playerPool {
             player.stop()
         }
+        for player in cuePlayers.allObjects where player.engine === engine { player.stop() }
         keepAlivePlayer?.stop()
     }
 

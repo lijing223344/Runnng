@@ -38,6 +38,35 @@ nonisolated public struct TrainingActivityAttributes: ActivityAttributes, Sendab
         public var isComplete: Bool
         /// Localized status word shown at a glance, e.g. "已暂停" / "Paused".
         public var statusLabel: String
+        public var audioWarning: String?
+        public var staleWarning: String?
+
+        /// A delayed phase push must never turn an expired interval into an
+        /// apparently running zero. Paused and completed snapshots are static.
+        public func presented(isStale: Bool) -> Self {
+            guard !isPaused, !isComplete else { return self }
+            var shown = self
+            if isStale {
+                shown.endDate = nil
+                shown.remainingText = "—"
+                shown.phaseLabel = staleWarning ?? "…"
+                shown.stepLabel = ""
+                shown.compactLabel = ""
+                shown.detailLabel = ""
+                shown.audioWarning = nil
+                shown.statusLabel = ""
+            } else if let audioWarning {
+                shown.statusLabel = audioWarning
+            }
+            return shown
+        }
+
+        public var indicator: String? {
+            if isComplete { return "checkmark" }
+            if isPaused { return "pause.fill" }
+            if endDate == nil { return "arrow.clockwise" }
+            return audioWarning == nil ? nil : "speaker.slash.fill"
+        }
 
         public init(
             kindLabel: String,

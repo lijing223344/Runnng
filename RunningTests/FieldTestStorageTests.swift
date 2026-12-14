@@ -71,6 +71,21 @@ final class FieldTestStorageTests: XCTestCase {
         XCTAssertEqual(storage.loadFieldTestResults().map(\.score.levelShuttle), ["15.4"])
     }
 
+    func testAudioGapsSurviveSavingAndAdjustmentAlongsideLegacyScores() throws {
+        let athlete = storage.upsertAthlete(Athlete(name: "Li"))
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let old = result(athleteID: athlete.id, date: date, levelShuttle: "15.4")
+        let oldData = try JSONEncoder().encode(old)
+        XCTAssertFalse(String(decoding: oldData, as: UTF8.self).contains("audioGaps"))
+        var latest = FieldTestResult(kind: .ift40m, athleteID: athlete.id, date: date.addingTimeInterval(100),
+                                     score: FieldTestProtocol.of(.ift40m).score(completedSegments: 3))
+        latest.audioGaps = [.init(start: -2, end: 0.5, cues: 1), .init(start: 37, end: 39, cues: 0)]
+        storage.addFieldTestResults([old, latest])
+        let loaded = storage.loadFieldTestResults()
+        XCTAssertEqual(loaded, [latest, old])
+        XCTAssertEqual(try XCTUnwrap(loaded[0].adjustingSegments(by: -1)).audioGaps, latest.audioGaps)
+    }
+
     func testAddingNoResultsLeavesTheListAlone() {
         let li = storage.upsertAthlete(Athlete(name: "Li"))
         storage.addFieldTestResults([result(athleteID: li.id, date: Date(), levelShuttle: "15.4")])

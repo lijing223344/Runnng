@@ -1020,6 +1020,16 @@
 "tempo_tap" = "Tap tempo";
 "tool_muted" = "App muted. Adjust volume";
 "tool_unavailable" = "Audio unavailable. Check the output and try again.";
-"tool_interrupted" = "Audio interrupted. Tap Start to play again.";
 "sound_all_banks" = "All sounds";
 "sound_jump" = "Choose sound group";
+
+"tool_interrupted" = "Audio interrupted. Timing continues.";
+"activity_audio" = "Audio interrupted";
+"activity_stale" = "Open app to check progress";
+"field_gap_title" = "Audio gaps: %d · Clock kept running";
+"field_gap_cues" = "Possible missed cues: %d";
+"field_gap_review" = "Times are relative to the start. Review scores against what you observed. Missed cues are skipped.";
+"field_audio_check" = "Pre-test sound check";
+"field_audio_check_detail" = "Preview the signal at the far line and stop music. Use Focus, disable repeated calls and select banner calls. Full-screen calls or answering may silence cues. Timing continues and the next available cue plays on schedule.";
+"activity_run_block" = "Run interval";
+"activity_rest_block" = "Rest interval";

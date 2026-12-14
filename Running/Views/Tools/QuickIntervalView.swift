@@ -266,7 +266,6 @@ private struct QuickIntervalSession: View {
         }
         .onAppear(perform: player.start)
         .onDisappear(perform: player.close)
-        .onReceive(TrainingToolAudio.interruptions) { player.pause() }
         .onChange(of: scene) { _, current in if current == .active { player.tick() } }
         .alert("confirm_stop".localized, isPresented: $confirm) {
             Button("cancel".localized, role: .cancel) { if continueOnCancel { player.resume() } }

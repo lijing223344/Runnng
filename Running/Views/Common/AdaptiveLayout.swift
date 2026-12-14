@@ -9,6 +9,7 @@ enum DSLayout {
 /// authorization hint appears. Both controls and timer use the same safe area.
 struct TrainingSessionScreen<Content: View>: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @ObservedObject private var sound = SoundManager.shared
     let accent: Color
     let isPaused: Bool
     let isComplete: Bool
@@ -38,7 +39,10 @@ struct TrainingSessionScreen<Content: View>: View {
         VStack(spacing: 0) {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if showsActivityHint {
+            if sound.audioInterrupted && !isPaused && !isComplete {
+                Label("tool_interrupted".localized, systemImage: "speaker.slash.fill")
+                    .font(.caption.bold()).foregroundStyle(DS.Colors.warning)
+            } else if showsActivityHint {
                 LiveActivityUnavailableHint()
                     .padding(.horizontal, 16)
                     .padding(.top, 4)

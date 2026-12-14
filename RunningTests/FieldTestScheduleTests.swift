@@ -128,20 +128,124 @@ final class FieldTestScheduleTests: XCTestCase {
     // MARK: Clock
 
     @MainActor
-    func testOutputLossPausesTheFieldClockUntilExplicitResume() async throws {
+    func testRouteLossRequeuesWithoutHoldingTheClock() async throws {
         let controller = FieldTestAudioController(test: .of(.ift40m), language: "en", speaks: false, sound: .shared)
         await controller.start()
         defer { controller.stop() }
+        let before = controller.currentTime
+        let expected = try XCTUnwrap(controller.scheduledTones.first).host
         NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: nil,
                                         userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
-        let stopped = await waitUntil(1) { controller.phase == .paused }
-        XCTAssertTrue(stopped)
-        let time = controller.currentTime
-        try await Task.sleep(for: .milliseconds(80))
-        XCTAssertEqual(controller.currentTime, time)
-        controller.resume()
+        let recovered = await waitUntil(3) { !controller.audioGaps.isEmpty }
+        XCTAssertTrue(recovered)
         XCTAssertEqual(controller.phase, .running)
-        XCTAssertGreaterThanOrEqual(controller.currentTime, time)
+        XCTAssertTrue(controller.cuePlayersArePlaying)
+        XCTAssertGreaterThan(controller.currentTime, before)
+        let actual = try XCTUnwrap(controller.scheduledTones.first).host
+        XCTAssertEqual(Double(expected), Double(actual), accuracy: FieldTestHostClock.ticksPerSecond * 0.002)
+    }
+
+    private func interrupt(_ type: AVAudioSession.InterruptionType) {
+        NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: nil,
+                                        userInfo: [AVAudioSessionInterruptionTypeKey: type.rawValue])
+    }
+
+    @MainActor
+    func testCallThroughRunAndRestSkipsExpiredBeepsAndKeepsOriginalDeadlines() async throws {
+        let c = FieldTestAudioController(test: .of(.ift40m), language: "zh", timeScale: 40, speaks: false, sound: .shared)
+        await c.start()
+        defer { c.stop() }
+        let original = Dictionary(c.scheduledTones.map { ($0.cue, $0.host) }, uniquingKeysWith: { first, _ in first })
+        let started = await waitUntil(3) { c.currentTime >= 2 }
+        XCTAssertTrue(started)
+        interrupt(.began)
+        let lost = await waitUntil(2) { !c.isAudible }
+        XCTAssertTrue(lost)
+        XCTAssertEqual(c.phase, .running)
+        let advanced = await waitUntil(4) { c.currentTime >= 46 }
+        XCTAssertTrue(advanced)
+        XCTAssertGreaterThanOrEqual(c.progress.completedSegments, 1)
+        XCTAssertFalse(c.activityState.isPaused)
+        XCTAssertNotNil(c.activityState.endDate)
+        let now = c.currentTime
+        interrupt(.ended)
+        let restored = await waitUntil(3) { c.isAudible && c.cuePlayersArePlaying }
+        XCTAssertTrue(restored)
+        let gap = try XCTUnwrap(c.audioGaps.first)
+        XCTAssertGreaterThan(gap.cues, 0)
+        XCTAssertGreaterThanOrEqual(gap.end, now)
+        XCTAssertFalse(c.scheduledTones.isEmpty)
+        for tone in c.scheduledTones {
+            XCTAssertGreaterThanOrEqual(tone.cue.time, gap.end)
+            XCTAssertEqual(Double(try XCTUnwrap(original[tone.cue])), Double(tone.host),
+                           accuracy: FieldTestHostClock.ticksPerSecond * 0.002)
+        }
+        let state = c.activityState
+        XCTAssertEqual(state.presented(isStale: true).remainingText, "—")
+        XCTAssertNil(state.presented(isStale: true).endDate)
+        var warning = state
+        warning.audioWarning = "Lost"
+        XCTAssertTrue(warning.needsUpdate(after: state))
+        XCTAssertEqual(warning.presented(isStale: false).endDate, state.endDate)
+        XCTAssertEqual(warning.indicator, "speaker.slash.fill")
+        c.pause()
+        let held = c.activityState
+        XCTAssertTrue(held.isPaused)
+        XCTAssertNil(held.endDate)
+        XCTAssertEqual(held.phaseLabel, (c.progress.phase == .resting ? "activity_rest_block" : "activity_run_block").localized)
+        XCTAssertEqual(held.statusLabel, "paused".localized)
+    }
+
+    @MainActor
+    func testHangingUpDoesNotUndoAnExplicitPauseOrStop() async throws {
+        let c = FieldTestAudioController(test: .of(.yoyoIR1), language: "en", speaks: false, sound: .shared)
+        await c.start()
+        defer { c.stop() }
+        interrupt(.began)
+        let lost = await waitUntil(2) { !c.isAudible }
+        XCTAssertTrue(lost)
+        c.pause()
+        let frozen = c.currentTime
+        interrupt(.ended)
+        let recovered = await waitUntil(2) { SoundManager.shared.trainingAudioReady }
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(c.phase, .paused)
+        XCTAssertFalse(c.cuePlayersArePlaying)
+        XCTAssertEqual(frozen, c.currentTime)
+        XCTAssertEqual(c.activityState.presented(isStale: true).indicator, "pause.fill")
+        c.resume()
+        XCTAssertTrue(c.cuePlayersArePlaying)
+        c.stop()
+        interrupt(.ended)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(c.phase, .idle)
+        XCTAssertFalse(c.cuePlayersArePlaying)
+    }
+
+    @MainActor
+    func testTimerAndMetronomeFollowTheOriginalPulseAcrossACall() async throws {
+        let clock = QuickIntervalPlayer(schedule: try XCTUnwrap(QuickIntervalSchedule(
+            QuickInterval(work: 1, rest: 2, rounds: 10, prepare: 0))))
+        let metro = MetronomePlayer()
+        defer { clock.close(); metro.stop() }
+        clock.start()
+        metro.start(.init(bpm: 180, beats: 4))
+        let started = await waitUntil(3) { clock.elapsed > 0.1 }
+        XCTAssertTrue(started)
+        let sampleTime = FieldTestHostClock.continuous
+        let beat = metro.beat(at: sampleTime)
+        interrupt(.began)
+        let lost = await waitUntil(2) { SoundManager.shared.audioInterrupted }
+        XCTAssertTrue(lost)
+        let advanced = await waitUntil(3) { clock.elapsed >= 1.2 }
+        XCTAssertTrue(advanced)
+        XCTAssertTrue(metro.playing)
+        XCTAssertFalse(clock.paused)
+        interrupt(.ended)
+        let ready = await waitUntil(3) { clock.audio.player?.isPlaying == true && metro.audio.player?.isPlaying == true }
+        XCTAssertTrue(ready)
+        XCTAssertEqual(metro.beat(at: sampleTime), beat)
+        XCTAssertGreaterThanOrEqual(clock.elapsed, 1.2)
     }
 
     @MainActor

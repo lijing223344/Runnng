@@ -35,21 +35,22 @@ struct RunningLiveActivityBundle: WidgetBundle {
 struct TrainingLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: TrainingActivityAttributes.self) { context in
-            LockScreenSessionView(state: context.state)
+            LockScreenSessionView(state: context.state.presented(isStale: context.isStale))
                 .activityBackgroundTint(LA.bg)
                 .activitySystemActionForegroundColor(LA.primary)
         } dynamicIsland: { context in
-            DynamicIsland {
+            let state = context.state.presented(isStale: context.isStale)
+            return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 6) {
                         Capsule()
-                            .fill(LA.accent(context.state.accentHex))
+                            .fill(LA.accent(state.accentHex))
                             .frame(width: 3, height: 26)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(context.state.kindLabel)
+                            Text(state.kindLabel)
                                 .font(.system(size: 10, weight: .medium, design: .monospaced))
                                 .foregroundStyle(LA.muted)
-                            Text(context.state.planTitle)
+                            Text(state.planTitle)
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(LA.primary)
                                 .lineLimit(1)
@@ -58,12 +59,12 @@ struct TrainingLiveActivityWidget: Widget {
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     VStack(alignment: .trailing, spacing: 1) {
-                        LiveCountdown(state: context.state)
+                        LiveCountdown(state: state)
                             .font(.system(size: 17, weight: .medium, design: .monospaced))
-                            .foregroundStyle(context.state.isPaused ? LA.secondary : LA.primary)
+                            .foregroundStyle(state.isPaused ? LA.secondary : LA.primary)
                             .multilineTextAlignment(.trailing)
                             .frame(width: 64, alignment: .trailing)
-                        Text(context.state.stepLabel)
+                        Text(state.stepLabel)
                             .font(.system(size: 10, weight: .regular, design: .monospaced))
                             .foregroundStyle(LA.muted)
                             .lineLimit(1)
@@ -71,22 +72,22 @@ struct TrainingLiveActivityWidget: Widget {
                     }
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    Text(context.state.phaseLabel)
+                    Text(state.phaseLabel)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(LA.primary)
                         .lineLimit(1)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 5) {
-                        ProgressRail(progress: context.state.progress, accentHex: context.state.accentHex)
+                        ProgressRail(progress: state.progress, accentHex: state.accentHex)
                         HStack {
-                            Text(context.state.detailLabel)
+                            Text(state.detailLabel)
                                 .font(.system(size: 10))
                                 .foregroundStyle(LA.secondary)
                                 .lineLimit(1)
                             Spacer()
-                            if context.state.isPaused || context.state.isComplete {
-                                Text(context.state.statusLabel)
+                            if state.isPaused || state.isComplete || state.audioWarning != nil {
+                                Text(state.statusLabel)
                                     .font(.system(size: 10, weight: .medium))
                                     .foregroundStyle(LA.secondary)
                             }
@@ -94,23 +95,30 @@ struct TrainingLiveActivityWidget: Widget {
                     }
                 }
             } compactLeading: {
-                CompactStep(state: context.state)
+                CompactStep(state: state)
             } compactTrailing: {
-                LiveCountdown(state: context.state)
+                LiveCountdown(state: state)
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
-                    .foregroundStyle(context.state.isPaused ? LA.secondary : LA.primary)
+                    .foregroundStyle(state.isPaused ? LA.secondary : LA.primary)
                     .multilineTextAlignment(.trailing)
                     .minimumScaleFactor(0.72)
                     .frame(width: LA.compactWidth, alignment: .trailing)
             } minimal: {
-                LiveCountdown(state: context.state)
+                Group {
+                    if let icon = state.indicator {
+                        Image(systemName: icon)
+                            .accessibilityLabel(state.statusLabel.isEmpty ? state.phaseLabel : state.statusLabel)
+                    } else {
+                        LiveCountdown(state: state)
+                    }
+                }
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    .foregroundStyle(LA.accent(context.state.accentHex))
+                    .foregroundStyle(LA.accent(state.accentHex))
                     .multilineTextAlignment(.center)
                     .minimumScaleFactor(0.65)
                     .frame(width: 30)
             }
-            .keylineTint(LA.accent(context.state.accentHex))
+            .keylineTint(LA.accent(state.accentHex))
         }
     }
 }
@@ -125,9 +133,9 @@ private struct CompactStep: View {
                 .fill(LA.accent(state.accentHex))
                 .frame(width: 3, height: 15)
             Group {
-                if state.isPaused || counter.isEmpty {
-                    Image(systemName: state.isPaused ? "pause.fill" : "timer")
-                        .accessibilityLabel(state.statusLabel)
+                if state.indicator != nil || counter.isEmpty {
+                    Image(systemName: state.indicator ?? "timer")
+                        .accessibilityLabel(state.statusLabel.isEmpty ? state.phaseLabel : state.statusLabel)
                 } else {
                     ViewThatFits(in: .horizontal) {
                         Text(verbatim: counter).fixedSize()
@@ -175,9 +183,11 @@ private struct LockScreenSessionView: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                Text(state.statusLabel)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(state.isComplete ? accent : LA.secondary)
+                if state.statusLabel != state.phaseLabel {
+                    Text(state.statusLabel)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(state.audioWarning != nil ? .orange : state.isComplete ? accent : LA.secondary)
+                }
             }
 
             HStack(alignment: .lastTextBaseline, spacing: 12) {

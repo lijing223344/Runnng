@@ -22,6 +22,11 @@ nonisolated enum FieldTestHostClock {
         Double(mach_absolute_time()) / ticksPerSecond
     }
 
+    /// Includes device sleep. AVAudioTime still needs the absolute host clock.
+    static var continuous: TimeInterval {
+        Double(mach_continuous_time()) / ticksPerSecond
+    }
+
     /// The host time a number of seconds after `base` ticks.
     static func ticks(after seconds: TimeInterval, from base: UInt64 = mach_absolute_time()) -> UInt64 {
         base + UInt64(max(0, seconds) * ticksPerSecond)
@@ -596,6 +601,10 @@ final class FieldTestAudioController: ObservableObject {
     let test: FieldTestProtocol
 
     @Published private(set) var phase: Phase = .idle
+    var onActivityChange: ((TrainingActivityAttributes.ContentState) -> Void)?
+    private func publishActivity() {
+        if let onActivityChange { onActivityChange(activityState) }
+    }
     @Published private(set) var progress: FieldTestProgress
     @Published private(set) var preparedSpeech = 0
     @Published private(set) var speechTotal = 0
@@ -617,14 +626,16 @@ final class FieldTestAudioController: ObservableObject {
     private var tones: [FieldTestTone: AVAudioPCMBuffer] = [:]
     private var speech: [FieldTestCue.Kind.Speech: AVAudioPCMBuffer] = [:]
     private var renderer: FieldTestSpeechRenderer?
-    private var anchorHost: TimeInterval = 0
+    private var anchorContinuous: TimeInterval = 0
     private var anchorTime: TimeInterval = 0
     private var scheduleStart: TimeInterval = 0
     private var playbackEnd: TimeInterval = 0
     private var pausedAt: TimeInterval = 0
     private var ticker: Timer?
     private var interruptionObserver: AnyCancellable?
-    private var holdAfterPreparation = false
+    @Published private(set) var audioGaps: [FieldAudioGap] = []
+    private var gapStart: TimeInterval?
+    private var silentSimulation: Bool { AppRuntimeConfiguration.shouldDisableAudio() }
 
     init(test: FieldTestProtocol, language: String, timeScale: Double = 1, speaks: Bool = true, classicYoYo: Bool = true, preview: Bool = false, sound: SoundManager) {
         self.test = test
@@ -638,17 +649,50 @@ final class FieldTestAudioController: ObservableObject {
         progress = test.progress(at: -test.leadIn)
     }
 
-    /// A call or Siri taking the speaker stops the engine and drops the queue:
-    /// hold the test where it is until the coach resumes it.
     private func observeInterruptions() {
-        interruptionObserver = TrainingToolAudio.interruptions.sink { [weak self] in
-            guard let self else { return }
-            if self.phase == .preparing {
-                self.holdAfterPreparation = true
-            } else {
-                self.pause()
+        interruptionObserver = sound.$audioInterrupted.removeDuplicates().dropFirst().sink { [weak self] lost in
+            guard let self, self.phase != .idle, self.phase != .finished else { return }
+            if lost {
+                self.outputLost()
+            } else if self.phase == .running {
+                self.rejoin()
             }
         }
+    }
+
+    private func outputLost() {
+        isAudible = false
+        if phase == .running, gapStart == nil { gapStart = currentTime }
+    }
+
+    private func closeGap(at end: TimeInterval) {
+        guard let start = gapStart else { return }
+        gapStart = nil
+        guard !isPreview else { return }
+        let count = cues.filter { $0.time >= start && $0.time <= end && FieldTestTone.tone(for: $0) != nil }.count
+        audioGaps.append(.init(start: start, end: max(start, end), cues: count))
+    }
+
+    private func restartPlayers() -> Bool {
+        guard !silentSimulation else { return true }
+        if !sound.resumeCuePlayer(tonePlayer) {
+            sound.releaseCuePlayer(tonePlayer)
+            tonePlayer = sound.makeCuePlayer()
+        }
+        guard tonePlayer != nil else { return false }
+        if speaks, !speech.isEmpty, !sound.resumeCuePlayer(speechPlayer) {
+            sound.releaseCuePlayer(speechPlayer)
+            speechPlayer = sound.makeCuePlayer()
+            if speechPlayer == nil { voiceDropped = true }
+        }
+        return true
+    }
+
+    /// Rebuild only the future queue. The original start instant never moves.
+    private func rejoin() {
+        guard phase == .running, !isAudible, sound.trainingAudioReady, restartPlayers() else { return }
+        isAudible = true
+        schedule(from: currentTime, reconnecting: true)
     }
 
     /// Seconds since the first start cue; negative during the lead-in. It
@@ -663,13 +707,14 @@ final class FieldTestAudioController: ObservableObject {
         case .running, .finished:
             // During the scheduling lead the score must stay frozen, even
             // when the coach pauses again immediately after resuming.
-            return max(scheduleStart, anchorTime + (FieldTestHostClock.now - anchorHost) * timeScale)
+            return max(scheduleStart, anchorTime + (FieldTestHostClock.continuous - anchorContinuous) * timeScale)
         }
     }
 
     func start() async {
         guard phase == .idle else { return }
-        holdAfterPreparation = false
+        audioGaps.removeAll()
+        gapStart = nil
         observeInterruptions()
         tonePlayer = sound.makeCuePlayer()
         speechPlayer = speaks && tonePlayer != nil ? sound.makeCuePlayer() : nil
@@ -683,16 +728,12 @@ final class FieldTestAudioController: ObservableObject {
         }
         // Tones-only previews play the departure promptly, without ten seconds of silence.
         anchorTime = isPreview && speech.isEmpty ? -0.5 : -test.leadIn
-        if holdAfterPreparation {
-            pausedAt = anchorTime
-            tonePlayer?.stop()
-            speechPlayer?.stop()
-            phase = .paused
-            return
-        }
+        if !isAudible, sound.trainingAudioReady { isAudible = restartPlayers() }
         schedule(from: anchorTime)
         phase = .running
+        if !isAudible { outputLost() }
         startTicker()
+        publishActivity()
     }
 
     /// Renders every phrase the test will say, in the order it says them. Ends
@@ -749,21 +790,32 @@ final class FieldTestAudioController: ObservableObject {
     }
 
     /// Queues everything still ahead of `time` against a fresh host-time anchor.
-    private func schedule(from time: TimeInterval) {
+    private func schedule(from time: TimeInterval, reconnecting: Bool = false) {
         let base = mach_absolute_time()
+        let continuous = FieldTestHostClock.continuous
+        let clock = reconnecting ? anchorTime + (continuous - anchorContinuous) * timeScale : time
+        // Never fire a late signal or hold the clock to fit it in after a call.
+        let earliest = reconnecting ? clock + 0.025 * timeScale : time
+        if reconnecting { closeGap(at: earliest) }
         scheduledTones.removeAll()
-        scheduleStart = time
+        if !reconnecting { scheduleStart = time }
         playbackEnd = isPreview ? 0 : test.endTime
-        let planned = FieldTestSchedule.plan(cues, from: time) { self.duration(of: self.speech[$0]) * timeScale }
+        guard isAudible else {
+            anchorContinuous = continuous
+            anchorTime = time
+            return
+        }
+        let planned = FieldTestSchedule.plan(cues, from: earliest) { self.duration(of: self.speech[$0]) * timeScale }
         // With nothing to play the clock is all there is, and it does not wait.
         let next = tonePlayer == nil ? nil : planned.first { FieldTestTone.tone(for: $0.cue) != nil }?.start
-        let hold = FieldTestSchedule.hold(clock: time, firstToneAt: next, timeScale: timeScale)
-        let anchor = FieldTestSchedule.anchor(clock: time, atBase: base, hold: hold, timeScale: timeScale)
-        anchorHost = anchor.host
-        anchorTime = anchor.time
+        let hold = reconnecting ? 0 : FieldTestSchedule.hold(clock: time, firstToneAt: next, timeScale: timeScale)
+        if !reconnecting {
+            anchorContinuous = continuous
+            anchorTime = time - hold * timeScale
+        }
         guard let tonePlayer else { return }
         for item in planned {
-            let host = FieldTestSchedule.hostTime(for: item.start, clock: time, atBase: base, hold: hold, timeScale: timeScale)
+            let host = FieldTestSchedule.hostTime(for: item.start, clock: clock, atBase: base, hold: hold, timeScale: timeScale)
             switch item.cue.kind {
             case .speech(let phrase):
                 if let buffer = speech[phrase], let speechPlayer {
@@ -814,33 +866,34 @@ final class FieldTestAudioController: ObservableObject {
     func pause() {
         guard phase == .running else { return }
         pausedAt = currentTime
-        tonePlayer?.stop()
-        speechPlayer?.stop()
+        closeGap(at: pausedAt)
+        if isAudible {
+            tonePlayer?.stop()
+            speechPlayer?.stop()
+        }
         ticker?.invalidate()
         ticker = nil
         progress = test.progress(at: pausedAt)
         phase = .paused
+        publishActivity()
     }
 
     func resume() {
         guard phase == .paused else { return }
-        // stop() cleared the queues and stopped playback. If audio is still
-        // interrupted, keep the clock paused so the coach can retry.
-        if tonePlayer != nil {
-            isAudible = sound.resumeCuePlayer(tonePlayer)
-            guard isAudible else { return }
-            if speaks, !sound.resumeCuePlayer(speechPlayer) { voiceDropped = true }
-        }
+        isAudible = restartPlayers()
         schedule(from: pausedAt)
         phase = .running
+        if !isAudible { outputLost() }
         startTicker()
+        publishActivity()
     }
 
     /// Ends the test and releases the players; `progress` keeps the last state.
     func stop() {
         ticker?.invalidate()
         ticker = nil
-        tonePlayer?.removeTap(onBus: 0)
+        closeGap(at: currentTime)
+        if isAudible { tonePlayer?.removeTap(onBus: 0) }
         sound.releaseCuePlayer(tonePlayer)
         sound.releaseCuePlayer(speechPlayer)
         tonePlayer = nil
@@ -848,6 +901,7 @@ final class FieldTestAudioController: ObservableObject {
         renderer?.abort()
         renderer = nil
         interruptionObserver = nil
+        onActivityChange = nil
         phase = .idle
     }
 
@@ -862,15 +916,58 @@ final class FieldTestAudioController: ObservableObject {
     }
 
     private func tick() {
+        sound.checkTrainingAudio()
+        if !silentSimulation, sound.trainingAudioReady, !cuePlayersArePlaying {
+            if isAudible {
+                tonePlayer?.stop()
+                speechPlayer?.stop()
+                outputLost()
+            }
+            rejoin()
+        }
+        let previous = progress
         progress = test.progress(at: currentTime)
+        if previous.phase != progress.phase || previous.segmentIndex != progress.segmentIndex { publishActivity() }
         // The closing tone and its call come after the last beep; they are allowed to finish.
         let closing = playbackEnd + 0.1 * timeScale
         if isPreview || progress.phase == .finished, currentTime >= closing {
             ticker?.invalidate()
             ticker = nil
-            tonePlayer?.stop()
-            speechPlayer?.stop()
+            closeGap(at: currentTime)
+            if isAudible {
+                tonePlayer?.stop()
+                speechPlayer?.stop()
+            }
             phase = .finished
         }
+    }
+}
+
+extension FieldTestAudioController {
+    /// Show only protocol information on shared screens. The timer counts to
+    /// the next phase transition, not the next intermediate line on the court.
+    var activityState: TrainingActivityAttributes.ContentState {
+        let position = currentTime
+        let p = test.progress(at: position)
+        let paused = phase == .paused
+        let done = p.phase == .finished
+        let label: String = switch p.phase {
+        case .leadIn: paused ? "quick_prepare" : "countdown_start"
+        case .running: paused ? "activity_run_block" : "field_test_live_phase_running"
+        case .resting: paused ? "activity_rest_block" : "field_test_live_phase_rest"
+        case .finished: "field_test_live_phase_done"
+        }
+        let remaining = p.remainingInPhase / timeScale
+        let step = p.phase == .leadIn ? "" : "\(p.segmentIndex + 1)/\(test.segments.count)"
+        let speed = FieldTestLook.speed(test.segments[p.segmentIndex].stage.speedKmh) + " km/h"
+        return .init(kindLabel: test.kind.family.labelKey.localized, planTitle: test.kind.shortNameKey.localized,
+                     phaseLabel: label.localized, detailLabel: done ? "" : speed,
+                     stepLabel: step, compactLabel: step,
+                     remainingText: TrainingSessionClock.remainingText(done ? test.endTime : remaining),
+                     endDate: paused || done ? nil : Date.now.addingTimeInterval(remaining),
+                     progress: min(1, max(0, position / test.endTime)),
+                     accentHex: p.phase == .resting ? "7C9CC4" : "4BD5B7",
+                     isPaused: paused, isComplete: done,
+                     statusLabel: (paused ? "paused" : label).localized)
     }
 }

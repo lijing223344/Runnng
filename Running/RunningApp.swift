@@ -6,7 +6,6 @@ struct RunningApp: App {
     @StateObject private var localization = LocalizationManager.shared
     @StateObject private var storage = StorageManager.shared
     @StateObject private var soundManager = SoundManager.shared
-    @StateObject private var phoneConnectivity = PhoneConnectivityManager.shared
 
     init() {
         if ProcessInfo.processInfo.arguments.contains("-ui_testing_reset") {
@@ -18,6 +17,8 @@ struct RunningApp: App {
         // immediately — a card left behind by a killed process must not wait
         // for the user to open a training screen to be cleaned up.
         _ = TrainingLiveActivityManager.shared
+        // Activate the receiver even if no settings or plan screen is opened.
+        _ = PhoneConnectivityManager.shared
     }
 
     var body: some Scene {

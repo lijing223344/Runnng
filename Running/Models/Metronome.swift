@@ -46,7 +46,7 @@ struct MetronomeLoop {
     let beatCount: Int
     let period: Double
 
-    init?(_ settings: MetronomeSettings, sample: AVAudioPCMBuffer) {
+    init?(_ settings: MetronomeSettings, sample: AVAudioPCMBuffer, firstBeat: Int = 0) {
         guard settings.isValid, let source = sample.floatChannelData?[0],
               sample.format.channelCount == 1, sample.frameLength > 0 else { return nil }
         let rate = sample.format.sampleRate
@@ -67,7 +67,7 @@ struct MetronomeLoop {
         output.update(repeating: 0, count: frames)
         for i in 0..<count {
             let offset = Int((Double(i) * beatFrames).rounded())
-            let accent = settings.beats > 1 && i.isMultiple(of: settings.beats)
+            let accent = settings.beats > 1 && (firstBeat + i).isMultiple(of: settings.beats)
             let gain: Float = settings.beats == 1 || accent ? 1 : 0.62
             if accent {
                 // A perfect fourth above the pulse, with the same attack.

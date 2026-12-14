@@ -22,6 +22,9 @@ struct FieldTestResultsBody: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.lg) {
+            if let gaps = results.compactMap(\.audioGaps).first, !gaps.isEmpty {
+                FieldAudioGapSummary(gaps: gaps)
+            }
             // A list or a sheet is a choice once there is something to show.
             if !ranked.isEmpty {
                 DSSegmentedPicker(selection: $mode, options: [ViewMode.list, .sheet], accent: FieldTestLook.accent) {
@@ -527,5 +530,34 @@ struct FieldTestResultsView: View {
             savedMessage = results.count == 1 ? "field_test_saved_one".localized
                 : "field_test_saved_toast".localized(with: results.count)
         }
+    }
+}
+
+/// A record of possible lost cues, not an assertion about what the team heard.
+struct FieldAudioGapSummary: View {
+    let gaps: [FieldAudioGap]
+    private func stamp(_ seconds: Double) -> String {
+        (seconds < 0 ? "−" : "") + FieldTestLook.clock(abs(seconds).rounded(.down))
+    }
+
+    var body: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(gaps.indices, id: \.self) { i in
+                    let gap = gaps[i]
+                    Text("\(stamp(gap.start)) – \(stamp(gap.end))  ·  " + "field_gap_cues".localized(with: gap.cues))
+                        .monospacedDigit()
+                }
+                Text("field_gap_review".localized).foregroundStyle(DS.Colors.textSecondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 6)
+        } label: {
+            Label("field_gap_title".localized(with: gaps.count), systemImage: "speaker.badge.exclamationmark")
+        }
+        .font(.subheadline)
+        .foregroundStyle(DS.Colors.warning)
+        .tint(DS.Colors.warning)
+        .accessibilityIdentifier("field_audio_review")
     }
 }

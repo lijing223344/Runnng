@@ -9,6 +9,9 @@ struct WatchTrainingView: View {
     let isLocal: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isLuminanceReduced) private var dimmed
+    @ObservedObject private var sound = WatchSoundManager.shared
+    @State private var lastTick: TimeInterval?
     @State private var timer: Timer?
     @State private var startedAt: Date?
     @State private var anchor: TimeInterval = 0
@@ -19,7 +22,11 @@ struct WatchTrainingView: View {
     @State private var finished = false
     @State private var lastBeep: TimeInterval = 0
     private let haptic = WatchHapticManager.shared
-    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    private var now: TimeInterval {
+        let parts = Self.origin.duration(to: .now).components
+        return Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+    }
+    private static let origin = ContinuousClock.now
     private var paused: Bool { held != nil }
     private var accent: Color { timeline.type == .paceRun ? WDS.Colors.paceRun : WDS.Colors.interval }
 
@@ -31,7 +38,10 @@ struct WatchTrainingView: View {
                 Text(watchTime(timeline.duration)).font(WDS.Typo.timerMedium).monospacedDigit()
                 Button("watch_done".localized) { dismiss() }.tint(WDS.Colors.success)
             } else {
-                if workout.foregroundOnly {
+                if sound.audioInterrupted && !paused {
+                    Label("watch_audio_lost".localized, systemImage: "speaker.slash.fill")
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(WDS.Colors.warning)
+                } else if workout.foregroundOnly {
                     Label("watch_foreground_label".localized, systemImage: "exclamationmark.triangle")
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(WDS.Colors.warning)
                         .accessibilityHint("watch_health_detail".localized)
@@ -39,13 +49,13 @@ struct WatchTrainingView: View {
                 if let reading {
                     dashboard(reading)
                 } else {
-                    Text(timeline.name.isEmpty ? plan.name : timeline.name)
+                    Text(paused ? "paused".localized : timeline.name.isEmpty ? plan.name : timeline.name)
                         .font(.caption).lineLimit(1).minimumScaleFactor(0.75)
                     Text(String(max(1, countdown)))
                         .font(WDS.Typo.countdownHero).monospacedDigit()
                         .foregroundStyle(paused ? WDS.Colors.warning : accent)
                 }
-                controls
+                if !dimmed { controls }
             }
         }
         .padding(.horizontal, 6)
@@ -59,7 +69,7 @@ struct WatchTrainingView: View {
         }
         .onAppear(perform: start)
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { tick() }
+            if phase == .active { sound.recoverIfNeeded(); tick() }
         }
         .onDisappear { finish(completed: false) }
     }
@@ -76,7 +86,15 @@ struct WatchTrainingView: View {
                 }
             }
             .font(.system(size: 14, weight: .semibold))
-            Text(watchTime(state.remaining))
+            Group {
+                if dimmed && !paused {
+                    let end = Date.now.addingTimeInterval(state.remaining)
+                    Text(timerInterval: min(Date.now, end)...end, countsDown: true)
+                        .multilineTextAlignment(.center)
+                } else {
+                    Text(watchTime(state.remaining))
+                }
+            }
                 .font(.system(size: 37, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .accessibilityIdentifier("watch_remaining")
@@ -133,6 +151,8 @@ struct WatchTrainingView: View {
         guard timer != nil, !paused, !finished else { return }
         let instant = now
         let elapsed = instant - anchor
+        let wasSuspended = lastTick.map { instant - $0 > 0.8 } ?? false
+        lastTick = instant
         if elapsed < 0 {
             let value = Int(ceil(-elapsed))
             guard countdown != value else { return }
@@ -147,7 +167,7 @@ struct WatchTrainingView: View {
         let next = timeline.reading(at: elapsed)
         let cue = timeline.cue(from: reading, to: next)
         reading = next
-        if let cue { haptic.emit(cue) }
+        if let cue, !wasSuspended { haptic.emit(cue) }
         if next.phase == .complete { finish(completed: true) }
     }
 
@@ -155,6 +175,8 @@ struct WatchTrainingView: View {
         if let held {
             anchor += now - held
             self.held = nil
+            lastTick = now
+            sound.recoverIfNeeded()
             haptic.playResume()
             workout.paused(false)
         } else {
@@ -179,7 +201,7 @@ struct WatchTrainingView: View {
         timer = nil
         WatchSoundManager.shared.endTrainingRuntimeSupport()
         let elapsed = min(timeline.duration, (held ?? now) - anchor)
-        let started = anchor > 0 && elapsed > 0
+        let started = startedAt != nil && elapsed > 0
         workout.end(save: started)
         guard started else { return }
         let end = Date()

@@ -258,6 +258,13 @@ nonisolated struct Athlete: Codable, Identifiable, Equatable, Hashable {
 
 // MARK: - Field test result
 
+/// Protocol seconds from the start signal. Negative values are preparation.
+nonisolated struct FieldAudioGap: Codable, Equatable, Sendable {
+    let start: Double
+    let end: Double
+    let cues: Int
+}
+
 /// One athlete's score in one sitting of a test.
 nonisolated struct FieldTestResult: Codable, Identifiable, Equatable, Sendable {
     var id: UUID
@@ -269,6 +276,8 @@ nonisolated struct FieldTestResult: Codable, Identifiable, Equatable, Sendable {
     /// Copied at the moment the coach tapped, so a later correction to a
     /// protocol table cannot rewrite a score that was already reported.
     var score: FieldTestScore
+    /// Optional so old records and clients can continue reading the same data.
+    var audioGaps: [FieldAudioGap]?
     var createdAt: Date
 
     init(

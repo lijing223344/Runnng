@@ -515,6 +515,44 @@ final class FieldTestAudioAccuracyTests: XCTestCase {
         try check(ticks.recorded, count: 4, period: 1)
     }
 
+    /// Exercise the actual player with a simulated interruption. The turn
+    /// falls inside it. The next line must still sound at the original time.
+    @MainActor
+    func testRecoveredBeepThroughEngineKeepsItsPreCallDeadline() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["PACECOACH_TIMING"] == "1")
+        let sound = SoundManager.shared
+        let volume = sound.volume
+        sound.setVolume(0)
+        let c = FieldTestAudioController(test: .of(.yoyoIR1), language: "en", timeScale: 4, speaks: false, sound: sound)
+        let recorder = OnsetRecorder(rate: format.sampleRate)
+        await c.start()
+        c.monitorToneOutput { recorder.handle($0, $1) }
+        defer { c.monitorToneOutput(nil); c.stop(); sound.setVolume(volume) }
+        let expected = try XCTUnwrap(c.scheduledTones.first(where: { abs($0.cue.time - 14.4) < 0.01 })).host
+        func waitFor(_ time: Double) async throws {
+            while c.currentTime < time { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        func post(_ type: AVAudioSession.InterruptionType) {
+            NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: nil,
+                                            userInfo: [AVAudioSessionInterruptionTypeKey: type.rawValue])
+        }
+        try await waitFor(2)
+        post(.began)
+        try await waitFor(9)
+        XCTAssertFalse(c.isAudible)
+        let count = recorder.recorded.count
+        XCTAssertGreaterThan(count, 0)
+        post(.ended)
+        try await waitFor(17)
+        XCTAssertEqual(c.audioGaps.first?.cues, 1)
+        let heard = recorder.recorded.dropFirst(count)
+        XCTAssertEqual(heard.count, 1)
+        let delta = (Double(try XCTUnwrap(heard.first)) - Double(expected)) / FieldTestHostClock.ticksPerSecond
+        print("CALL_RECOVERY delta_ms=\(delta * 1000) missed=1 replayed=0")
+        XCTAssertGreaterThanOrEqual(delta, -0.0005)
+        XCTAssertLessThan(delta, 0.15)
+    }
+
     // MARK: Pause and resume
 
     /// A pause stops the cue players, and nothing queued on a stopped player

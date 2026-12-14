@@ -31,16 +31,24 @@ struct FieldTestSessionView: View {
         ))
     }
 
+    @Environment(\.scenePhase) private var scenePhase
     @State private var holdsAudio = false
 
     private func releaseAudio() {
         guard holdsAudio else { return }
         holdsAudio = false
+        TrainingLiveActivityManager.shared.end()
         audio.stop()
         SoundManager.shared.endTrainingRuntimeSupport()
     }
 
-    private var results: [FieldTestResult] { model.board.results(date: model.startedAt) }
+    private var results: [FieldTestResult] {
+        model.board.results(date: model.startedAt).map { result in
+            var saved = result
+            saved.audioGaps = audio.audioGaps.isEmpty ? nil : audio.audioGaps
+            return saved
+        }
+    }
 
     private var unscored: [Athlete] {
         let scored = Set(results.map(\.athleteID))
@@ -60,6 +68,11 @@ struct FieldTestSessionView: View {
         .onDisappear {
             releaseAudio()
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, holdsAudio, audio.phase == .running || audio.phase == .paused {
+                TrainingLiveActivityManager.shared.begin(trainingID: launch.id, state: audio.activityState)
+            }
+        }
         .onChange(of: showsResults) { _, finished in
             if finished { releaseAudio() }
         }
@@ -68,6 +81,10 @@ struct FieldTestSessionView: View {
             holdsAudio = true
             SoundManager.shared.beginTrainingRuntimeSupport()
             earlier = StorageManager.shared.loadFieldTestResults()
+            let id = launch.id
+            audio.onActivityChange = { state in
+                TrainingLiveActivityManager.shared.begin(trainingID: id, state: state)
+            }
             await audio.start()
         }
     }
@@ -207,7 +224,7 @@ struct FieldTestLiveView: View {
                         .foregroundStyle(DS.Colors.textPrimary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                    Text(phaseText(progress.phase))
+                    Text(isPaused ? "paused".localized : phaseText(progress.phase))
                         .font(DS.Typo.meta)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
@@ -275,9 +292,12 @@ struct FieldTestLiveView: View {
             }
 
             if !waiting, audio.isAudible == false, AppRuntimeConfiguration.shouldDisableAudio() == false {
-                Text("field_test_live_no_audio".localized)
+                Label((isPaused ? "activity_audio" : "tool_interrupted").localized, systemImage: "speaker.slash.fill")
                     .font(DS.Typo.meta)
                     .foregroundStyle(DS.Colors.warning)
+                    .accessibilityIdentifier("field_audio_lost")
+            } else if !audio.audioGaps.isEmpty {
+                FieldAudioGapSummary(gaps: audio.audioGaps)
             } else if !waiting, audio.voiceDropped {
                 Text("field_test_live_no_voice".localized)
                     .font(DS.Typo.meta)

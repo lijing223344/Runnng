@@ -84,9 +84,7 @@ extension PhoneConnectivityManager: WCSessionDelegate {
     func sessionReachabilityDidChange(_ session: WCSession) {
         DispatchQueue.main.async {
             self.isWatchReachable = session.isReachable
-        }
-        if session.isReachable {
-            syncPlansToWatch()
+            if session.isReachable { self.syncPlansToWatch() }
         }
     }
 
@@ -99,17 +97,19 @@ extension PhoneConnectivityManager: WCSessionDelegate {
 
         switch type {
         case "request_plans":
-            let plans = WatchSyncPayloadBuilder.runnableOnWatch(StorageManager.shared.loadPlans())
-            if let data = try? JSONEncoder().encode(plans) {
-                replyHandler(["plans": data])
-            } else {
-                replyHandler(["error": "encode_failed"])
+            DispatchQueue.main.async {
+                let plans = WatchSyncPayloadBuilder.runnableOnWatch(StorageManager.shared.loadPlans())
+                if let data = try? JSONEncoder().encode(plans) {
+                    replyHandler(["plans": data])
+                } else {
+                    replyHandler(["error": "encode_failed"])
+                }
             }
         case "training_record":
             // A reachable watch uses the reply path. Acknowledge only after
             // the same idempotent write used by background delivery.
             DispatchQueue.main.async {
-                replyHandler(["status": self.storeTrainingRecord(message) ? "ok" : "invalid"])
+                replyHandler(["status": self.storeTrainingRecord(message) != nil ? "ok" : "invalid"])
             }
         default:
             replyHandler(["error": "unknown"])
@@ -124,15 +124,15 @@ extension PhoneConnectivityManager: WCSessionDelegate {
         handleReceivedMessage(userInfo)
     }
 
-    @discardableResult
-    private func storeTrainingRecord(_ message: [String: Any]) -> Bool {
+    private func storeTrainingRecord(_ message: [String: Any]) -> UUID? {
         guard let data = message["data"] as? Data,
-              let record = try? JSONDecoder().decode(TrainingRecord.self, from: data) else { return false }
+              let record = try? JSONDecoder().decode(TrainingRecord.self, from: data) else { return nil }
         let storage = StorageManager.shared
         if !storage.loadTrainingRecords().contains(where: { $0.id == record.id }) {
             storage.addTrainingRecord(record)
+            guard storage.loadTrainingRecords().contains(where: { $0.id == record.id }) else { return nil }
         }
-        return true
+        return record.id
     }
 
     private func handleReceivedMessage(_ message: [String: Any]) {
@@ -140,7 +140,11 @@ extension PhoneConnectivityManager: WCSessionDelegate {
 
         switch type {
         case "training_record":
-            DispatchQueue.main.async { self.storeTrainingRecord(message) }
+            DispatchQueue.main.async {
+                guard let id = self.storeTrainingRecord(message),
+                      WCSession.default.activationState == .activated else { return }
+                WCSession.default.transferUserInfo(["type": "record_saved", "id": id.uuidString])
+            }
 
         case "plan_used":
             guard let idString = message["planId"] as? String,

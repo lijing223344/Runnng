@@ -9,11 +9,25 @@ final class TrainingToolAudio {
     private let sound = SoundManager.shared
     private(set) var player: AVAudioPlayerNode?
     private var active = false
+    private var observer: AnyCancellable?
+    var onReconnect: (() -> Void)?
+
+    private func observe() {
+        observer = sound.$audioInterrupted.removeDuplicates().dropFirst().sink { [weak self] lost in
+            guard let self, self.active, !lost else { return }
+            if !self.sound.resumeCuePlayer(self.player) {
+                self.sound.releaseCuePlayer(self.player)
+                self.player = self.sound.makeCuePlayer()
+            }
+            if self.player != nil { self.onReconnect?() }
+        }
+    }
 
     func prepare() -> Bool {
         if !active {
             active = true
             sound.beginTrainingRuntimeSupport()
+            observe()
         }
         if let player {
             player.stop()
@@ -25,26 +39,13 @@ final class TrainingToolAudio {
 
     func close() {
         guard active else { return }
+        observer = nil
+        onReconnect = nil
         sound.releaseCuePlayer(player)
         player = nil
         active = false
         sound.endTrainingRuntimeSupport()
     }
-
-    /// A route switch can discard the queue without an interruption notification.
-    static let interruptions: AnyPublisher<Void, Never> = {
-        let center = NotificationCenter.default
-        let calls = center.publisher(for: AVAudioSession.interruptionNotification)
-            .filter { ($0.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue }
-        let routes = center.publisher(for: AVAudioSession.routeChangeNotification)
-            .filter { note in
-                let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-                return reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
-                    || reason == AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue
-            }
-        return Publishers.Merge3(calls, routes, center.publisher(for: AVAudioSession.mediaServicesWereResetNotification))
-            .map { _ in () }.receive(on: DispatchQueue.main).eraseToAnyPublisher()
-    }()
 }
 
 @MainActor
@@ -56,7 +57,9 @@ final class MetronomePlayer: ObservableObject {
     private var period = 0.0
 
     func start(_ settings: MetronomeSettings) {
-        guard settings.isValid, audio.prepare() else { fail(); return }
+        guard settings.isValid else { fail(); return }
+        let retuningSilently = playing && SoundManager.shared.audioInterrupted
+        guard retuningSilently || audio.prepare() else { fail(); return }
         var newPeriod = 60 / Double(settings.bpm)
         var loop: MetronomeLoop?
         if audio.player != nil {
@@ -65,20 +68,30 @@ final class MetronomePlayer: ObservableObject {
             loop = rendered
             newPeriod = rendered.period
         }
-        let earliest = FieldTestHostClock.now + 0.08
+        let earliest = FieldTestHostClock.continuous + 0.08
         // Retuning never fires an extra click on every slider change.
         if playing {
             anchor += max(0, ceil((earliest - anchor) / period)) * period
         } else {
             anchor = earliest
         }
-        if let loop {
-            let time = AVAudioTime(hostTime: FieldTestHostClock.ticks(after: anchor, from: 0))
-            audio.player?.scheduleBuffer(loop.buffer, at: time, options: .loops)
-        }
         period = newPeriod
+        audio.onReconnect = { [weak self] in
+            self?.queue(settings, recovering: true)
+        }
+        if let loop, !retuningSilently { queue(settings, recovering: false, prepared: loop) }
         unavailable = false
         playing = true
+    }
+
+    private func queue(_ settings: MetronomeSettings, recovering: Bool, prepared: MetronomeLoop? = nil) {
+        guard let sample = SoundManager.shared.cueBuffer(settings.timbre.sound) else { return }
+        let first = max(0, Int(ceil((FieldTestHostClock.continuous + 0.04 - anchor) / period)))
+        let offset = recovering ? first : 0
+        guard let loop = prepared ?? MetronomeLoop(settings, sample: sample, firstBeat: offset) else { return }
+        let delay = anchor + Double(offset) * period - FieldTestHostClock.continuous
+        let time = AVAudioTime(hostTime: FieldTestHostClock.ticks(after: delay))
+        audio.player?.scheduleBuffer(loop.buffer, at: time, options: .loops)
     }
 
     func beat(at time: Double) -> Int? {
@@ -159,19 +172,9 @@ final class QuickIntervalPlayer: ObservableObject {
         // A long countdown or a resume between cues needs no extra wait.
         let first = schedule.signals.dropFirst(nextSignal).first?.time
         let hold = FieldTestSchedule.hold(clock: elapsed, firstToneAt: audio.player == nil ? nil : first)
-        anchor = FieldTestHostClock.now + hold
-        if let player = audio.player {
-            for event in schedule.signals.dropFirst(nextSignal) {
-                guard let buffer = SoundManager.shared.cueBuffer(event.sound) else {
-                    audio.close()
-                    paused = true
-                    unavailable = true
-                    return
-                }
-                let host = FieldTestHostClock.ticks(after: anchor + event.time - elapsed, from: 0)
-                player.scheduleBuffer(buffer, at: AVAudioTime(hostTime: host))
-            }
-        }
+        anchor = FieldTestHostClock.continuous + hold
+        audio.onReconnect = { [weak self] in self?.queue(recovering: true) }
+        queue(recovering: false)
         live.begin(trainingID: schedule.training.id, state: liveState)
         let ticker = Timer(timeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
@@ -180,9 +183,23 @@ final class QuickIntervalPlayer: ObservableObject {
         RunLoop.main.add(ticker, forMode: .common)
     }
 
+    private func queue(recovering: Bool) {
+        guard let player = audio.player, !complete, !paused else { return }
+        let host = mach_absolute_time()
+        let position = anchorPosition + FieldTestHostClock.continuous - anchor
+        for event in schedule.signals.dropFirst(nextSignal) {
+            let delay = event.time - position
+            if recovering && delay < 0.025 { continue }
+            guard let buffer = SoundManager.shared.cueBuffer(event.sound) else { continue }
+            let time = FieldTestHostClock.ticks(after: delay, from: host)
+            player.scheduleBuffer(buffer, at: AVAudioTime(hostTime: time))
+        }
+    }
+
     func tick() {
-        let now = FieldTestHostClock.now
+        let now = FieldTestHostClock.continuous
         guard timer != nil, now >= anchor else { return }
+        SoundManager.shared.checkTrainingAudio()
         let old = step
         let preparing = elapsed < 0
         elapsed = min(timeline.duration, anchorPosition + (now - anchor))
@@ -242,11 +259,11 @@ final class QuickIntervalPlayer: ObservableObject {
     }
 
     private var liveState: TrainingActivityAttributes.ContentState {
-        let lead = max(0, anchor - FieldTestHostClock.now)
+        let lead = max(0, anchor - FieldTestHostClock.continuous)
         return .init(kindLabel: "quick_timer".localized, planTitle: counter, phaseLabel: phase,
                      detailLabel: "", stepLabel: "\(step.rep)/\(timeline.repetitions)",
                      compactLabel: "\(step.rep)/\(timeline.repetitions)",
-                     remainingText: TrainingSessionClock.remainingText(remaining),
+                     remainingText: TrainingSessionClock.remainingText(complete ? timeline.duration : remaining),
                      endDate: paused || complete ? nil : Date.now.addingTimeInterval(remaining + lead),
                      progress: max(0, elapsed) / timeline.duration, accentHex: step.phase == .run ? "F0761A" : "7C9CC4",
                      isPaused: paused, isComplete: complete, statusLabel: paused ? "paused".localized : phase)
