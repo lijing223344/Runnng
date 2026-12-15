@@ -42,8 +42,14 @@ final class TrainingToolUITests: XCTestCase {
         done.tap()
         XCTAssertTrue(app.buttons["quick_start"].waitForExistence(timeout: 4))
         XCTAssertFalse(app.alerts.firstMatch.exists)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.buttons["home_tab_history"].tap()
+        // The setup view exists underneath the dismissing training screen.
+        // Wait for its back button to receive taps before leaving the page.
+        let back = app.navigationBars.buttons.firstMatch
+        XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        back.tap()
+        let history = app.buttons["home_tab_history"]
+        XCTAssertTrue(history.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        history.tap()
         let records = app.buttons.matching(identifier: "history_quick_timer")
         XCTAssertTrue(records.firstMatch.waitForExistence(timeout: 4))
         XCTAssertEqual(records.count, 1)

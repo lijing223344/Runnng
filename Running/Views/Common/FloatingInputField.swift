@@ -15,7 +15,11 @@ private struct AutoFocusTextField: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextField {
         let tf = UITextField()
         tf.placeholder = placeholder
-        tf.keyboardType = keyboardType
+        // The compact iPad keypad consumes the first tap outside its popover.
+        // Use the docked numeric layout so Confirm and Clear stay reachable.
+        let numeric = keyboardType == .decimalPad || keyboardType == .numberPad
+        tf.keyboardType = numeric && UIDevice.current.userInterfaceIdiom == .pad
+            ? .numbersAndPunctuation : keyboardType
         tf.font = .systemFont(ofSize: 20, weight: .semibold)
         tf.textColor = .white
         tf.tintColor = .white
@@ -60,21 +64,43 @@ private struct FloatingInputEditorSheet: View {
 
     @Binding var draft: String
 
+    private var canConfirm: Bool {
+        guard confirmEnabled(draft) else { return false }
+        let input = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if input.isEmpty { return true }
+        switch keyboardType {
+        case .numberPad:
+            return Int(input) != nil
+        case .decimalPad:
+            return Double(input.replacingOccurrences(of: ",", with: "."))?.isFinite == true
+        default:
+            return true
+        }
+    }
+
     var body: some View {
         VStack(spacing: 12) {
             HStack {
-                Button("cancel".localized) { dismiss() }
-                    .accessibilityIdentifier("floating_input_cancel")
+                Button { dismiss() } label: {
+                    Text("cancel".localized)
+                        .frame(minWidth: 48, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("floating_input_cancel")
                 Spacer()
                 Text(title)
                     .font(.system(size: 15, weight: .semibold))
                 Spacer()
-                Button("confirm".localized) {
+                Button {
                     onConfirm(draft)
                     dismiss()
+                } label: {
+                    Text("confirm".localized)
+                        .frame(minWidth: 48, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .fontWeight(.semibold)
-                .disabled(!confirmEnabled(draft))
+                .disabled(!canConfirm)
                 .accessibilityIdentifier("floating_input_confirm")
             }
             .padding(.horizontal, 20)
@@ -100,7 +126,7 @@ private struct FloatingInputEditorSheet: View {
                     keyboardType: keyboardType,
                     text: $draft
                 )
-                .frame(height: 36)
+                .frame(height: 48)
                 .accessibilityIdentifier("floating_input_textfield")
                 if !draft.isEmpty {
                     Button {
@@ -109,13 +135,16 @@ private struct FloatingInputEditorSheet: View {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 18))
                             .foregroundStyle(DS.Colors.textSecondary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("cancel".localized) // [VERIFY] confirm label matches intent
+                    .accessibilityLabel("input_clear_value".localized)
                     .accessibilityIdentifier("floating_input_clear")
                 }
             }
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
             .background(DS.Colors.field)
             .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
             .overlay(
@@ -125,9 +154,10 @@ private struct FloatingInputEditorSheet: View {
             .padding(.horizontal, 20)
             .onAppear { draft = "" }
         }
+        .frame(maxHeight: .infinity, alignment: .top)
         .padding(.bottom, 8)
         .background(DS.Colors.card.ignoresSafeArea())
-        .presentationDetents([.height(220)])
+        .presentationDetents([.height(240), .large])
         .presentationDragIndicator(.visible)
     }
 }

@@ -9,6 +9,7 @@ enum DSLayout {
 /// authorization hint appears. Both controls and timer use the same safe area.
 struct TrainingSessionScreen<Content: View>: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @ScaledMetric(relativeTo: .body) private var controlFont: CGFloat = 17
     @ObservedObject private var sound = SoundManager.shared
     let accent: Color
     let isPaused: Bool
@@ -34,7 +35,8 @@ struct TrainingSessionScreen<Content: View>: View {
 
     var body: some View {
         let compact = verticalSizeClass == .compact
-        let height: CGFloat = compact ? 44 : 56
+        let fontSize = min(controlFont, compact ? 22 : 30)
+        let height = max(compact ? 44 : 56, fontSize * 2.4)
         let highlighted = isComplete || isPaused
         VStack(spacing: 0) {
             content
@@ -60,12 +62,15 @@ struct TrainingSessionScreen<Content: View>: View {
                 Button(action: onStop) {
                     Label((isComplete ? "done" : "stop").localized, systemImage: isComplete ? "checkmark" : "stop.fill")
                         .foregroundStyle(isComplete ? DS.Colors.textPrimary : DS.Colors.error)
-                        .frame(width: 110, height: height)
+                        .frame(minWidth: 94, idealWidth: 110, minHeight: height, maxHeight: height)
+                        .padding(.horizontal, 8)
                         .trainingStopSurface()
                 }
             }
             .labelStyle(.titleAndIcon)
-            .font(.system(size: 16, weight: .semibold))
+            .font(.system(size: fontSize, weight: .semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.65)
             .padding(.horizontal, 16)
             .padding(.top, compact ? 4 : 12)
             .padding(.bottom, compact ? 4 : 32)

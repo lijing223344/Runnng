@@ -421,11 +421,14 @@ final class FieldTestAudioAccuracyTests: XCTestCase {
     func testEveryKindBeepsWhenToldThroughTheEngine() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["PACECOACH_TIMING"] == "1", "set PACECOACH_TIMING=1 to run")
         let sound = SoundManager.shared
+        let original = sound.volume
         sound.setVolume(0.02)
-        defer { sound.setVolume(1) }
+        // Use the same category, route and activation order as FieldTestSessionView.
+        // Activating the default session first can change the I/O period mid-run.
+        sound.beginTrainingRuntimeSupport()
+        defer { sound.endTrainingRuntimeSupport(); sound.setVolume(original) }
         let ticks = FieldTestHostClock.ticksPerSecond
         let session = AVAudioSession.sharedInstance()
-        try? session.setActive(true)
         print(String(format: "TIMING ioBuffer %.1f ms, rate %.0f", session.ioBufferDuration * 1000, session.sampleRate))
 
         for kind in FieldTestKind.allCases {

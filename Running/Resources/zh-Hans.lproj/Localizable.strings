@@ -1004,7 +1004,7 @@
 "home_week_sessions" = "本周次数";
 "home_week_time" = "本周时长";
 "quick_timer" = "间歇计时器";
-"quick_duration" = "训练时长（不含准备）";
+"quick_duration" = "训练总时长 · 不含准备";
 "quick_work" = "训练";
 "quick_rest" = "恢复";
 "quick_prepare" = "准备倒数";
@@ -1035,3 +1035,6 @@
 "field_audio_check_detail" = "试听并确认场地远端能听清，关闭音乐。建议开启专注模式，关闭重复来电，来电显示选择横幅。全屏来电或接听可能影响声音。计时会继续，声音恢复后从下一声接上。";
 "activity_run_block" = "跑段";
 "activity_rest_block" = "休息段";
+"input_clear_value" = "清空输入";
+"group_pause_named" = "暂停第 %d 组，%@";
+"group_resume_named" = "继续第 %d 组，%@";

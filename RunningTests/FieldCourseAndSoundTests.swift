@@ -3,6 +3,18 @@ import XCTest
 @testable import Running
 
 final class FieldCourseAndSoundTests: XCTestCase {
+    @MainActor
+    func testPreparedAndOnDemandCuesShareOneBufferPerSound() throws {
+        let sound = SoundManager.shared
+        sound.prepareCues([.trackStart, .trackStart, .whistleDouble], includingCountdown: true)
+        for type in SoundType.allCases {
+            let first = try XCTUnwrap(sound.cueBuffer(type), type.rawValue)
+            XCTAssertGreaterThan(first.frameLength, 0, type.rawValue)
+            XCTAssertEqual(first.format, sound.cueFormat, type.rawValue)
+            XCTAssertTrue(first === sound.cueBuffer(type), type.rawValue)
+        }
+    }
+
     func testCueBankIsCompleteDistinctAndSafeAtBothMixerRates() throws {
         XCTAssertEqual(Set(SoundType.paletteOrder), Set(SoundType.allCases))
         XCTAssertEqual(SoundType.paletteOrder.count, SoundType.allCases.count)

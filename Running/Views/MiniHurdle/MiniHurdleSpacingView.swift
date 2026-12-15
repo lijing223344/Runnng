@@ -270,6 +270,13 @@ struct MiniHurdleSpacingView: View {
                 loadAthletesIfNeeded()
                 scheduleQAScrollIfNeeded(with: proxy)
             }
+            .onChange(of: isEditingGT) { _, focused in
+                // Keep the whole control row above the keyboard, including the
+                // clear button. UIKit otherwise only reveals the text caret.
+                if focused {
+                    proxy.scrollTo("mini_hurdle_gt_section", anchor: .center)
+                }
+            }
         }
     }
 
@@ -540,6 +547,7 @@ struct MiniHurdleSpacingView: View {
                 }
 
                 compactGTInputCard
+                    .id("mini_hurdle_gt_section")
             }
         }
     }
@@ -693,9 +701,22 @@ struct MiniHurdleSpacingView: View {
 
     private var compactGTInputCard: some View {
         VStack(alignment: .leading, spacing: DS.Space.xs) {
-            Text("mini_hurdle_measurement_gt_title".localized)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(DS.Colors.textSecondary)
+            HStack {
+                Text("mini_hurdle_measurement_gt_title".localized)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(DS.Colors.textSecondary)
+                Spacer(minLength: DS.Space.xs)
+                if isEditingGT {
+                    Button { isEditingGT = false } label: {
+                        Text("done".localized)
+                            .font(.callout.weight(.semibold))
+                            .frame(minWidth: 48, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("mini_hurdle_gt_done")
+                }
+            }
+            .frame(minHeight: 44)
 
             HStack(spacing: DS.Space.sm) {
                 Button {
@@ -721,7 +742,7 @@ struct MiniHurdleSpacingView: View {
                         }
                     )
                 )
-                .keyboardType(.decimalPad)
+                .keyboardType(UIDevice.current.userInterfaceIdiom == .pad ? .numbersAndPunctuation : .decimalPad)
                 .textInputAutocapitalization(.never)
                 .disableAutocorrection(true)
                 .font(.system(size: 17, weight: .medium, design: .monospaced))
@@ -729,6 +750,9 @@ struct MiniHurdleSpacingView: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(DS.Colors.textPrimary)
                 .focused($isEditingGT)
+                .submitLabel(.done)
+                .onSubmit { isEditingGT = false }
+                .frame(minHeight: 44)
                 .accessibilityIdentifier("mini_hurdle_gt_input")
 
                 Button {
@@ -776,16 +800,7 @@ struct MiniHurdleSpacingView: View {
                     )
             )
 
-            HStack {
-                gtMeasurementHint
-                if isEditingGT {
-                    Spacer(minLength: DS.Space.sm)
-                    Button("done".localized) { isEditingGT = false }
-                        .font(.callout.weight(.semibold))
-                        .frame(minWidth: 44, minHeight: 44)
-                        .accessibilityIdentifier("mini_hurdle_gt_done")
-                }
-            }
+            gtMeasurementHint
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -1854,7 +1869,7 @@ private struct MiniHurdleAthleteEditorSheet: View {
                                 text: $editorGtText
                             )
                             .accessibilityIdentifier("mini_hurdle_editor_gt_input")
-                            .keyboardType(.decimalPad)
+                            .keyboardType(UIDevice.current.userInterfaceIdiom == .pad ? .numbersAndPunctuation : .decimalPad)
                             .textInputAutocapitalization(.never)
                             .disableAutocorrection(true)
                             .font(.system(.body, design: .monospaced).weight(.semibold))

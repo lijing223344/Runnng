@@ -33,6 +33,15 @@ final class RunningUITests: XCTestCase {
         return app
     }
 
+    private func assertMinimumTapTarget(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let frame = element.frame
+        let shortestSide = min(frame.width, frame.height)
+        // XCUI can report a 44 pt frame as 43.99999999999997 after rotation.
+        if shortestSide < 44 {
+            XCTAssertEqual(shortestSide, 44, accuracy: 1e-9, "Touch target: \(frame)", file: file, line: line)
+        }
+    }
+
     private func captureReferenceScreenshot(
         name: String,
         file: StaticString = #filePath,
@@ -205,24 +214,17 @@ final class RunningUITests: XCTestCase {
 
         let floatingInputConfirm = app.buttons["floating_input_confirm"]
         XCTAssertTrue(floatingInputConfirm.waitForExistence(timeout: 3))
+        assertMinimumTapTarget(floatingInputConfirm)
         floatingInputConfirm.tap()
 
-        // iPad: the confirm tap can land inside the keyboard-hide animation
-        // window and get swallowed — retry until the sheet actually leaves.
-        var confirmAttempts = 1
-        while floatingInputConfirm.exists && confirmAttempts < 4 {
-            confirmAttempts += 1
-            floatingInputConfirm.tap()
-            _ = waitUntil(timeout: 3) { !floatingInputConfirm.exists }
-        }
-        let sheetDismissed = !floatingInputConfirm.exists
+        let sheetDismissed = waitUntil(timeout: 3) { !floatingInputConfirm.exists }
         if !sheetDismissed {
             let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             shot.name = "floating-sheet-still-up"
             shot.lifetime = .keepAlways
             add(shot)
         }
-        XCTAssertTrue(sheetDismissed, "Floating input sheet did not dismiss after \(confirmAttempts) confirm taps")
+        XCTAssertTrue(sheetDismissed, "Floating input sheet did not dismiss after one confirm tap")
 
         let generateButton = app.buttons["model_400_generate_button"]
         XCTAssertTrue(generateButton.waitForExistence(timeout: 3))
@@ -277,17 +279,10 @@ final class RunningUITests: XCTestCase {
 
         let floatingInputConfirm = app.buttons["floating_input_confirm"]
         XCTAssertTrue(floatingInputConfirm.waitForExistence(timeout: 3))
+        assertMinimumTapTarget(floatingInputConfirm)
         floatingInputConfirm.tap()
 
-        // iPad: the confirm tap can land inside the keyboard-hide animation
-        // window and get swallowed — retry until the sheet actually leaves.
-        var confirmAttempts = 1
-        while floatingInputConfirm.exists && confirmAttempts < 4 {
-            confirmAttempts += 1
-            floatingInputConfirm.tap()
-            _ = waitUntil(timeout: 3) { !floatingInputConfirm.exists }
-        }
-        XCTAssertTrue(!floatingInputConfirm.exists, "Floating input sheet did not dismiss after \(confirmAttempts) confirm taps")
+        XCTAssertTrue(waitUntil(timeout: 3) { !floatingInputConfirm.exists }, "Floating input sheet did not dismiss after one confirm tap")
 
         let generateButton = app.buttons["model_400_generate_button"]
         XCTAssertTrue(generateButton.waitForExistence(timeout: 3))
@@ -611,20 +606,30 @@ final class RunningUITests: XCTestCase {
     }
 
     func testTemporaryHurdleInputAndSavedAthleteStayIndependent() throws {
+        verifyTemporaryHurdleInput(focusBeforeClearing: true)
+    }
+
+    func testDirectClearKeepsTemporaryHurdleInputIndependent() {
+        verifyTemporaryHurdleInput(focusBeforeClearing: false)
+    }
+
+    private func verifyTemporaryHurdleInput(focusBeforeClearing: Bool) {
         let app = launchApp(additionalArguments: ["-ui_testing_open_mini_hurdle"])
         let scroll = app.scrollViews["mini_hurdle_scroll"]
         let gt = app.textFields["mini_hurdle_gt_input"]
         XCTAssertTrue(gt.waitForExistence(timeout: 5))
         let clear = app.buttons["mini_hurdle_clear_gt"]
         XCTAssertTrue(clear.waitForExistence(timeout: 5))
-        gt.tap()
+        if focusBeforeClearing { gt.tap() }
         clear.tap()
         XCTAssertTrue(waitUntil(timeout: 5) { !clear.isEnabled })
+        XCTAssertTrue(app.buttons["mini_hurdle_gt_done"].waitForExistence(timeout: 4))
         gt.typeText("86.75")
         XCTAssertEqual(gt.value as? String, "86.75")
         XCTAssertTrue(app.staticTexts["Calculated as 0.8675 m."].exists)
         let done = app.buttons["mini_hurdle_gt_done"]
         XCTAssertTrue(done.isHittable)
+        assertMinimumTapTarget(done)
         done.tap()
         XCTAssertFalse(done.exists)
         app.buttons["m"].tap()
@@ -729,7 +734,7 @@ final class RunningUITests: XCTestCase {
         if forPace { openPaceTrainingPlans(app) } else { openIntervalTrainingPlans(app) }
         addGroup(app)
         let start = app.buttons["\(prefix)_start_training_button"]
-        let groupPauses = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "Pause", "training_pause_resume"))
+        let groupPauses = app.buttons.matching(identifier: "training_group_pause")
         start.tap()
         XCTAssertTrue(groupPauses.firstMatch.waitForExistence(timeout: 12))
         stopActiveTraining(app)
@@ -746,7 +751,9 @@ final class RunningUITests: XCTestCase {
             XCTAssertLessThanOrEqual(viewport.maxY, globalPause.frame.minY + 1)
             XCTAssertEqual(stop.frame.maxX - groupPauses.firstMatch.frame.maxX, 20, accuracy: 2)
             XCTAssertEqual(globalPause.frame.midY, stop.frame.midY, accuracy: 1)
-            XCTAssertGreaterThanOrEqual(globalPause.frame.height, 44)
+            assertMinimumTapTarget(globalPause)
+            assertMinimumTapTarget(groupPauses.firstMatch)
+            XCTAssertTrue(groupPauses.firstMatch.label.contains("Pause group"))
             captureReferenceScreenshot(name: name)
             globalPause.tap()
             XCTAssertEqual(globalPause.label, "Resume")

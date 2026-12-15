@@ -71,8 +71,11 @@ class SoundManager: ObservableObject {
         engine.attach(mixer)
         engine.connect(mixer, to: engine.mainMixerNode, format: audioFormat)
         engine.mainMixerNode.outputVolume = volume
-        ensureEngineRunning()
+        // Connect the pool before starting the engine, so startup does not
+        // reconfigure an active graph once for every player.
         setupPlayerPool()
+        if runtimeSupportRefCount > 0 { makeKeepAlivePlayerIfNeeded() }
+        ensureEngineRunning()
     }
 
     private func registerAudioSessionObservers() {
@@ -200,84 +203,67 @@ class SoundManager: ObservableObject {
         TrainingAudioSession.endTraining()
     }
 
-    // MARK: - Pre-bake
+    // MARK: - Cue preparation
 
-    private func prebakeAllSounds() {
-        let fallbackCountdownLast = makeWhistle(
-            baseFreq: 3050, dur: 1.20, atk: 0.002, rel: 0.24,
-            fmDepth: 520, fmRate: 26)
-        let fallbackWhistleStandard = makeWhistle(
-            baseFreq: 3050, dur: 1.10, atk: 0.002, rel: 0.24,
-            fmDepth: 520, fmRate: 26)
-        let fallbackWhistleShort = makeWhistle(
-            baseFreq: 3050, dur: 1.35, atk: 0.0025, rel: 0.28,
-            fmDepth: 520, fmRate: 26,
-            driveMultiplier: whistleSelectableDriveBoost)
-        let fallbackWhistleDouble = makeWhistleSequence(
-            blasts: 2, blastDur: 0.48, gap: 0.14,
-            baseFreq: 3050, fmDepth: 500, fmRate: 27,
-            driveMultiplier: whistleSequenceDriveBoost)
-        let fallbackWhistleTriple = makeWhistleSequence(
-            blasts: 3, blastDur: 0.33, gap: 0.11,
-            baseFreq: 3050, fmDepth: 500, fmRate: 27,
-            driveMultiplier: whistleSequenceDriveBoost)
+    /// Render a cue only once per audio graph. A new metronome session should
+    /// not have to decode whistles or synthesize every other sound set.
+    private func buffer(for key: String) -> AVAudioPCMBuffer? {
+        if let cached = cache[key] { return cached }
+        let result: AVAudioPCMBuffer?
+        switch key {
+        case "countdown_normal":
+            result = makeBeep(freq: 880, dur: 0.15, atk: 0.003, rel: 0.06)
+        case "countdown_last":
+            result = loadWhistleSample(candidates: ["countdown_last", "whistle_standard", "whistle_long_airy"], target: 1)
+                ?? makeWhistle(baseFreq: 3050, dur: 1.20, atk: 0.002, rel: 0.24, fmDepth: 520, fmRate: 26)
+        case "warn_3":
+            result = makeBeep(freq: 660, dur: 0.12, atk: 0.003, rel: 0.05)
+        case "warn_2":
+            result = makeBeep(freq: 880, dur: 0.12, atk: 0.003, rel: 0.05)
+        case "warn_1":
+            result = makeBeep(freq: 1046.5, dur: 0.15, atk: 0.003, rel: 0.06)
+        default:
+            guard let type = SoundType(rawValue: key) else { return nil }
+            result = render(type)
+        }
+        cache[key] = result
+        return result
+    }
 
-        // ── Countdown ticks ─────────────────────────────────────
-        cache["countdown_normal"] = makeBeep(freq: 880, dur: 0.15, atk: 0.003, rel: 0.06)
-        cache["countdown_last"] = loadWhistleSample(
-            candidates: ["countdown_last", "whistle_standard", "whistle_long_airy"],
-            target: 1.0
-        )
-            ?? fallbackCountdownLast
-        let standardWhistle = loadWhistleSample(
-            candidates: ["whistle_standard", "whistle_long_airy"],
-            target: 1.0,
-            driveMultiplier: whistleSelectableDriveBoost
-        )
-            ?? fallbackWhistleStandard
-        cache["whistle_standard"] = standardWhistle
-        cache[SoundType.whistleStandard.rawValue] = standardWhistle
-        cache[SoundType.whistleQixinlu.rawValue] = loadWhistleSample(
-            candidates: ["whistle_qixinlu"],
-            target: 1.0,
-            driveMultiplier: whistleSelectableDriveBoost
-        )
-            ?? standardWhistle
-        // ── Pre-warning ticks (3-2-1 before segment end) ────────
-        cache["warn_3"] = makeBeep(freq: 660,    dur: 0.12, atk: 0.003, rel: 0.05)
-        cache["warn_2"] = makeBeep(freq: 880,    dur: 0.12, atk: 0.003, rel: 0.05)
-        cache["warn_1"] = makeBeep(freq: 1046.5, dur: 0.15, atk: 0.003, rel: 0.06)
+    private func render(_ type: SoundType) -> AVAudioPCMBuffer? {
+        switch type {
+        case .whistleStandard:
+            return loadWhistleSample(candidates: ["whistle_standard", "whistle_long_airy"],
+                                     target: 1, driveMultiplier: whistleSelectableDriveBoost)
+                ?? makeWhistle(baseFreq: 3050, dur: 1.10, atk: 0.002, rel: 0.24, fmDepth: 500, fmRate: 26)
+        case .whistleQixinlu:
+            return loadWhistleSample(candidates: ["whistle_qixinlu"], target: 1,
+                                     driveMultiplier: whistleSelectableDriveBoost)
+                ?? buffer(for: SoundType.whistleStandard.rawValue)
+        case .whistleShort:
+            return loadWhistleSample(candidates: ["whistle_short", "whistle_standard", "whistle_long_airy"],
+                                     target: 0.98, driveMultiplier: whistleSelectableDriveBoost)
+                ?? makeWhistle(baseFreq: 3050, dur: 1.35, atk: 0.0025, rel: 0.28, fmDepth: 520,
+                               fmRate: 26, driveMultiplier: whistleSelectableDriveBoost)
+        case .whistleDouble, .whistleTriple:
+            let count = type == .whistleDouble ? 2 : 3
+            let gap = count == 2 ? 0.14 : 0.11
+            return makeSampleSequence(sampleCandidates: ["whistle_segment_short", "whistle_short", "whistle_medium_bright"],
+                                      blasts: count, gap: gap, target: 0.98, driveMultiplier: whistleSequenceDriveBoost)
+                ?? makeWhistleSequence(blasts: count, blastDur: count == 2 ? 0.48 : 0.33, gap: gap,
+                                       baseFreq: 3050, fmDepth: 500, fmRate: 27, driveMultiplier: whistleSequenceDriveBoost)
+        case .airHorn: return makeAirHorn()
+        case .buzzer: return makeBuzzer()
+        default: return TrainingCueSynthesis.render(type, format: audioFormat)
+        }
+    }
 
-        // ── 1. Single referee whistle ────────────────────────────
-        cache[SoundType.whistleShort.rawValue] = loadWhistleSample(
-            candidates: ["whistle_short", "whistle_standard", "whistle_long_airy"],
-            target: 0.98,
-            driveMultiplier: whistleSelectableDriveBoost
-        )
-            ?? fallbackWhistleShort
-
-        // ── 2. Double whistle blast ──────────────────────────────
-        cache[SoundType.whistleDouble.rawValue] = makeSampleSequence(
-            sampleCandidates: ["whistle_segment_short", "whistle_short", "whistle_medium_bright"],
-            blasts: 2, gap: 0.14, target: 0.98,
-            driveMultiplier: whistleSequenceDriveBoost)
-            ?? fallbackWhistleDouble
-
-        // ── 3. Triple whistle blast ──────────────────────────────
-        cache[SoundType.whistleTriple.rawValue] = makeSampleSequence(
-            sampleCandidates: ["whistle_segment_short", "whistle_short", "whistle_medium_bright"],
-            blasts: 3, gap: 0.11, target: 0.98,
-            driveMultiplier: whistleSequenceDriveBoost)
-            ?? fallbackWhistleTriple
-
-        // ── 4. Stadium air horn ──────────────────────────────────
-        cache[SoundType.airHorn.rawValue] = makeAirHorn()
-
-        // ── 5. Gym buzzer ────────────────────────────────────────
-        cache[SoundType.buzzer.rawValue] = makeBuzzer()
-
-        for type in SoundType.synthesizedCases {
-            cache[type.rawValue] = TrainingCueSynthesis.render(type, format: audioFormat)
+    /// Prepare selected sounds before taking the session's time anchor.
+    func prepareCues(_ sounds: [SoundType], includingCountdown: Bool = false) {
+        guard !isAudioDisabled else { return }
+        for sound in Set(sounds) { _ = buffer(for: sound.rawValue) }
+        if includingCountdown {
+            for key in ["countdown_normal", "warn_3", "warn_2", "warn_1"] { _ = buffer(for: key) }
         }
     }
 
@@ -313,7 +299,7 @@ class SoundManager: ObservableObject {
     /// Read-only, pre-rendered samples for timed players. The mixer applies the app volume.
     func cueBuffer(_ type: SoundType) -> AVAudioPCMBuffer? {
         ensurePrepared()
-        return cache[type.rawValue]
+        return buffer(for: type.rawValue)
     }
 
     func cueHaptic() { vibrate() }
@@ -418,10 +404,7 @@ class SoundManager: ObservableObject {
             debugLog("SoundManager: engine not running, skip \(key)")
             return
         }
-        if cache[key] == nil {
-            prebakeAllSounds()
-        }
-        guard let buffer = cache[key] ?? cache["countdown_normal"] else {
+        guard let buffer = buffer(for: key) ?? buffer(for: "countdown_normal") else {
             debugLog("SoundManager: buffer missing for key \(key)")
             return
         }
@@ -460,7 +443,6 @@ class SoundManager: ObservableObject {
         setupAudioSession()
         setupEngine()
         registerAudioSessionObservers()
-        prebakeAllSounds()
         isPrepared = true
     }
 

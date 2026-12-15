@@ -48,6 +48,8 @@ struct PaceRunBatchTrainingView: View {
         }
         .onAppear {
             soundManager.beginTrainingRuntimeSupport()
+            let cues = session.plans.flatMap { $0.training.groups }.flatMap { [$0.startSound, $0.segmentSound, $0.endSound] }
+            soundManager.prepareCues(cues, includingCountdown: true)
             initializeStates()
             startCountdown()
         }
@@ -115,6 +117,8 @@ struct PaceRunBatchTrainingView: View {
                             if planIndex < planStates.count, groupIndex < planStates[planIndex].groupStates.count {
                                 PaceRunGroupTrainingCard(
                                     group: group,
+                                    groupNumber: groupIndex + 1,
+                                    expanded: false,
                                     state: planStates[planIndex].groupStates[groupIndex],
                                     isSessionPaused: isGlobalPaused,
                                     onPauseToggle: { togglePauseGroup(planIndex: planIndex, groupIndex: groupIndex) }

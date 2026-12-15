@@ -167,6 +167,9 @@ final class QuickIntervalPlayer: ObservableObject {
         }
         unavailable = false
         paused = false
+        if audio.player != nil {
+            SoundManager.shared.prepareCues(schedule.signals.map(\.sound))
+        }
         anchorPosition = elapsed
         // Leave the same lead as a field test for an immediate first click.
         // A long countdown or a resume between cues needs no extra wait.

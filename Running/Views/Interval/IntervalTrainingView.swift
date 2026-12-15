@@ -65,6 +65,8 @@ struct IntervalTrainingView: View {
         }
         .onAppear {
             soundManager.beginTrainingRuntimeSupport()
+            let cues = training.groups.flatMap { [$0.startSound, $0.restSound, $0.endSound] }
+            soundManager.prepareCues(cues, includingCountdown: true)
             initializeStates()
             startCountdown()
         }
@@ -137,7 +139,10 @@ struct IntervalTrainingView: View {
                 }
             } else {
                 ScrollView(showsIndicators: false) {
-                    VStack(spacing: 12) { groupCards() }
+                    let expanded = training.groups.count == 1 && geo.size.width >= 700 && geo.size.height >= 490
+                    VStack(spacing: 12) { groupCards(expanded: expanded) }
+                        .frame(maxWidth: expanded ? 1060 : .infinity)
+                        .frame(maxWidth: .infinity, minHeight: expanded ? geo.size.height - 32 : 0)
                         .padding(.horizontal, 16)
                         .padding(.top, 16)
                         .padding(.bottom, 12)
@@ -148,11 +153,13 @@ struct IntervalTrainingView: View {
     }
 
     @ViewBuilder
-    private func groupCards() -> some View {
+    private func groupCards(expanded: Bool = false) -> some View {
         ForEach(Array(training.groups.enumerated()), id: \.element.id) { index, group in
             if index < groupStates.count {
                 GroupTrainingCard(
                     group: group,
+                    groupNumber: index + 1,
+                    expanded: expanded,
                     state: groupStates[index],
                     isSessionPaused: isGlobalPaused,
                     onPauseToggle: { togglePauseGroup(index) }
@@ -535,6 +542,8 @@ struct IntervalGroupRoster: View {
 // MARK: - Group Training Card
 struct GroupTrainingCard: View {
     let group: IntervalGroup
+    let groupNumber: Int
+    let expanded: Bool
     let state: GroupTrainingState
     let isSessionPaused: Bool
     let onPauseToggle: () -> Void
@@ -797,31 +806,31 @@ struct GroupTrainingCard: View {
                 // Rep counter
                 VStack(spacing: 2) {
                     Text("\(state.currentRepetition)")
-                        .font(DS.Typo.timerMedium)
+                        .font(expanded ? .system(size: 38, weight: .medium, design: .rounded) : DS.Typo.timerMedium)
                         .foregroundStyle(.white)
                         .monospacedDigit()
                         .contentTransition(.numericText())
                         .animation(.spring(duration: 0.25), value: state.currentRepetition)
                     Text("/ \(group.effectiveRepetitions) \("repetitions".localized)")
-                        .font(DS.Typo.sectionLabel)
+                        .font(expanded ? .system(size: 17, weight: .medium, design: .rounded) : DS.Typo.sectionLabel)
                         .foregroundStyle(.white.opacity(DS.Opacity.strong))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                 }
-                .frame(width: 88)
+                .frame(width: expanded ? 136 : 88)
 
                 Rectangle().fill(DS.Colors.divider).frame(width: 1, height: 44)
 
                 // Timer
                 VStack(spacing: 2) {
                     Text(remainingTimeText)
-                        .font(DS.Typo.timerLarge)
+                        .font(expanded ? .system(size: 100, weight: .semibold, design: .rounded) : DS.Typo.timerLarge)
                         .foregroundStyle(isPaused ? DS.Colors.warning : (state.phase == .resting ? DS.Colors.rest : .white))
                         .monospacedDigit()
                         .minimumScaleFactor(0.72)
                         .lineLimit(1)
                     Text("seconds".localized)
-                        .font(DS.Typo.sectionLabel)
+                        .font(expanded ? .system(size: 17, weight: .medium, design: .rounded) : DS.Typo.sectionLabel)
                         .foregroundStyle(.white.opacity(DS.Opacity.strong))
                 }
                 .padding(.horizontal, 6)
@@ -832,16 +841,16 @@ struct GroupTrainingCard: View {
                 // Pace
                 VStack(spacing: 2) {
                     Text(paceString)
-                        .font(DS.Typo.timerSmall)
+                        .font(expanded ? .system(size: 30, weight: .medium, design: .rounded) : DS.Typo.timerSmall)
                         .foregroundStyle(.white)
                         .monospacedDigit()
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                     Text(speedUnitLabel)
-                        .font(DS.Typo.sectionLabel)
+                        .font(expanded ? .system(size: 17, weight: .medium, design: .rounded) : DS.Typo.sectionLabel)
                         .foregroundStyle(.white.opacity(DS.Opacity.strong))
                 }
-                .frame(width: 88)
+                .frame(width: expanded ? 136 : 88)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     speedUnit = (speedUnit + 1) % 3
@@ -851,7 +860,7 @@ struct GroupTrainingCard: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 18)
+            .padding(.vertical, expanded ? 42 : 18)
 
             // ── Up-next preview (audit A4) ───────────────────────
             if let upNextText { upNextRow(upNextText) }
@@ -873,11 +882,12 @@ struct GroupTrainingCard: View {
                     Image(systemName: isPaused ? "play.fill" : "pause.fill")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(isPaused ? .black : .white)
-                        .frame(width: 36, height: 36)
+                        .frame(width: expanded ? 54 : 44, height: expanded ? 54 : 44)
                         .background(isPaused ? groupColor : DS.Colors.divider)
                         .clipShape(Circle())
                 }
-                .accessibilityLabel(isPaused ? "resume".localized : "pause".localized)
+                .accessibilityLabel((isPaused ? "group_resume_named" : "group_pause_named").localized(with: groupNumber, group.name))
+                .accessibilityIdentifier("training_group_pause")
                 .disabled(isSessionPaused)
                 .opacity(isSessionPaused ? 0.45 : 1)
             }

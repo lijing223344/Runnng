@@ -62,7 +62,11 @@ struct QuickIntervalView: View {
         let total = Int(plan.group.totalPlannedDuration())
         let active = plan.work * plan.rounds * plan.sets
         return VStack(alignment: .leading, spacing: 7) {
-            Text("quick_duration".localized).font(.subheadline).foregroundStyle(DS.Colors.textSecondary)
+            Text("quick_duration".localized)
+                .font(.subheadline)
+                .foregroundStyle(DS.Colors.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
             Text(QuickInterval.clock(total))
                 .font(.system(size: sizeClass == .regular ? 72 : 50, weight: .semibold, design: .rounded)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.6)

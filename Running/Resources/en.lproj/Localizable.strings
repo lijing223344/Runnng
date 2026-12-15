@@ -1033,3 +1033,6 @@
 "field_audio_check_detail" = "Preview the signal at the far line and stop music. Use Focus, disable repeated calls and select banner calls. Full-screen calls or answering may silence cues. Timing continues and the next available cue plays on schedule.";
 "activity_run_block" = "Run interval";
 "activity_rest_block" = "Rest interval";
+"input_clear_value" = "Clear input";
+"group_pause_named" = "Pause group %d, %@";
+"group_resume_named" = "Resume group %d, %@";

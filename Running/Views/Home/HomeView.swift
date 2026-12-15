@@ -52,6 +52,7 @@ struct HomeView: View {
     private var trainingContent: some View {
         GeometryReader { proxy in
             let wide = DSLayout.isWide(proxy.size.width) && !typeSize.isAccessibilitySize
+            let roomy = wide && proxy.size.height >= 900
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: wide ? 22 : 10) {
                     ViewThatFits(in: .horizontal) {
@@ -66,11 +67,24 @@ struct HomeView: View {
                         }
                     }
                     weekBand
+                        .dynamicTypeSize(roomy ? .xLarge ... .accessibility5 : .xSmall ... .accessibility5)
                     let tools = typeSize.isAccessibilitySize
                         ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
                     tools {
                         toolLink("quick_timer", symbol: "timer", ink: DS.Colors.intervalInk) { QuickIntervalView() }
                         toolLink("metronome", symbol: "metronome.fill", ink: DS.Colors.model400Ink) { MetronomeView() }
+                    }
+                    .padding(.vertical, roomy ? 5 : 0)
+                    if !recentPlans.isEmpty {
+                        VStack(alignment: .leading, spacing: DS.Space.sm) {
+                            sectionTitle("recent_plans".localized)
+                            entryPanel {
+                                ForEach(recentPlans) { plan in
+                                    if plan.id != recentPlans.first?.id { rowDivider }
+                                    recentRow(plan)
+                                }
+                            }
+                        }
                     }
                     let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 22))
                                       : AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
@@ -85,17 +99,8 @@ struct HomeView: View {
                         }
                     }
                     .environment(\.wideTrainingMenu, wide)
-                    if !recentPlans.isEmpty {
-                        VStack(alignment: .leading, spacing: DS.Space.sm) {
-                            sectionTitle("recent_plans".localized)
-                            entryPanel {
-                                ForEach(recentPlans) { plan in
-                                    if plan.id != recentPlans.first?.id { rowDivider }
-                                    recentRow(plan)
-                                }
-                            }
-                        }
-                    }
+                    .environment(\.roomyTrainingMenu, roomy)
+                    .dynamicTypeSize(roomy ? .xLarge ... .accessibility5 : .xSmall ... .accessibility5)
                 }
                 .frame(maxWidth: 1060)
                 .padding(.horizontal, wide ? 32 : 18)
@@ -146,7 +151,7 @@ struct HomeView: View {
                 figureColumn(
                     value: lastSessionDate.map {
                         $0.formatted(.dateTime.month(.defaultDigits).day().locale(displayLocale))
-                    } ?? "—",
+                    } ?? "no_records".localized,
                     label: "last_session".localized
                 )
                 .padding(.leading, DS.Space.md)
@@ -173,8 +178,8 @@ struct HomeView: View {
                 .minimumScaleFactor(0.7)
                 .foregroundStyle(DS.Colors.textPrimary)
             Text(label)
-                .font(.caption)
-                .foregroundStyle(DS.Colors.textSecondary)
+                .font(.subheadline)
+                .foregroundStyle(DS.Colors.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -442,12 +447,14 @@ struct HomeView: View {
 
 private extension EnvironmentValues {
     @Entry var wideTrainingMenu = false
+    @Entry var roomyTrainingMenu = false
 }
 
 private struct TrainingMenuRowHeight: ViewModifier {
     @Environment(\.wideTrainingMenu) private var wide
+    @Environment(\.roomyTrainingMenu) private var roomy
 
     func body(content: Content) -> some View {
-        content.frame(minHeight: wide ? 86 : 52)
+        content.frame(minHeight: roomy ? 106 : wide ? 86 : 52)
     }
 }
