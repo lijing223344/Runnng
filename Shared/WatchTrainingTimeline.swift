@@ -27,6 +27,7 @@ struct WatchTrainingTimeline: Identifiable {
         let fraction: Double
         let distance: Int
         let entry: Cue
+        let timeSinceEntry: Double
         var seconds: Int { max(0, Int(ceil(remaining))) }
     }
 
@@ -163,14 +164,29 @@ struct WatchTrainingTimeline: Identifiable {
         let time = max(0, elapsed)
         guard time < duration else {
             return Reading(phase: .complete, set: sets, rep: repetitions, remaining: 0,
-                           fraction: 1, distance: 0, entry: .finish(endSound))
+                           fraction: 1, distance: 0, entry: .finish(endSound), timeSinceEntry: time - duration)
         }
         let setIndex = min(sets - 1, Int(time / cycle))
         let offset = time - Double(setIndex) * cycle
         let step = steps.last(where: { $0.start <= offset }) ?? steps[0]
         let remaining = max(0, step.start + step.duration - offset)
         return Reading(phase: step.phase, set: setIndex + 1, rep: step.rep, remaining: remaining,
-                       fraction: 1 - remaining / step.duration, distance: step.distance, entry: step.cue)
+                       fraction: 1 - remaining / step.duration, distance: step.distance, entry: step.cue,
+                       timeSinceEntry: offset - step.start)
+    }
+
+    // A delayed callback can land just after a split. Measure the age of the
+    // current event itself, and never replay the intervening events.
+    func liveCue(from previous: Reading?, to next: Reading) -> Cue? {
+        guard let cue = cue(from: previous, to: next) else { return nil }
+        let age: Double
+        switch cue {
+        case .warning, .countdown:
+            age = Double(next.seconds) - next.remaining
+        default:
+            age = next.timeSinceEntry
+        }
+        return age < 0.5 ? cue : nil
     }
 
     func cue(from previous: Reading?, to next: Reading) -> Cue? {

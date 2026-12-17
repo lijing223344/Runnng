@@ -3,6 +3,31 @@ import XCTest
 
 @MainActor
 final class WatchTrainingTimelineTests: XCTestCase {
+    func testDelayedCallbackOnlyPlaysTheCurrentUnexpiredEvent() throws {
+        // Replay the 400 m model run during a plan refresh. A 0.843 s gap
+        // crossed the second split at 13.8852 s by just 0.285 s.
+        let group = PaceRunGroup(totalDistance: 150, customSegments: [
+            CustomSegment(distance: 50, time: 7.6437, restAfter: 0),
+            CustomSegment(distance: 50, time: 6.2415, restAfter: 0),
+            CustomSegment(distance: 50, time: 6.4866, restAfter: 0)
+        ])
+        let pace = try XCTUnwrap(WatchTrainingTimeline(pace: group, countdown: 3))
+        let before = pace.reading(at: 13.326573)
+        let split = pace.reading(at: 14.170016)
+        XCTAssertEqual(pace.liveCue(from: before, to: split), .split(group.segmentSound))
+        XCTAssertNil(pace.liveCue(from: split, to: pace.reading(at: 14.2)))
+        XCTAssertNil(pace.liveCue(from: before, to: pace.reading(at: 14.4)))
+        XCTAssertEqual(pace.liveCue(from: split, to: pace.reading(at: pace.duration + 0.1)), .finish(group.endSound))
+        XCTAssertNil(pace.liveCue(from: before, to: pace.reading(at: pace.duration + 5)))
+
+        let interval = IntervalGroup(runTime: 8, restTime: 10, repetitions: 2, countdownSeconds: 3)
+        let clock = try XCTUnwrap(WatchTrainingTimeline(interval: interval, countdown: 3))
+        let rest = clock.reading(at: 12)
+        XCTAssertEqual(clock.liveCue(from: rest, to: clock.reading(at: 16.2)), .warning(2))
+        XCTAssertNil(clock.liveCue(from: rest, to: clock.reading(at: 16.8)))
+        XCTAssertEqual(clock.liveCue(from: rest, to: clock.reading(at: 18.2)), .start(interval.startSound))
+    }
+
     func testMalformedSyncedGroupsCannotOverflowOrCreateUnboundedTimers() {
         var group = PaceRunGroup()
         group.totalDistance = Int.max

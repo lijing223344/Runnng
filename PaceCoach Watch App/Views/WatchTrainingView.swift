@@ -154,8 +154,7 @@ struct WatchTrainingView: View {
         guard timer != nil, !paused, !finished else { return }
         let instant = now
         let elapsed = instant - anchor
-        let wasSuspended = lastTick.map { instant - $0 > 0.8 } ?? false
-        if wasSuspended, let lastTick {
+        if let lastTick, instant - lastTick > 0.8 {
             logger.notice("Tick gap seconds=\(instant - lastTick) elapsed=\(elapsed)")
         }
         lastTick = instant
@@ -172,9 +171,9 @@ struct WatchTrainingView: View {
             return
         }
         let next = timeline.reading(at: elapsed)
-        let cue = timeline.cue(from: reading, to: next)
+        let cue = timeline.liveCue(from: reading, to: next)
         reading = next
-        if let cue, !wasSuspended { haptic.emit(cue) }
+        if let cue { haptic.emit(cue) }
         if next.phase == .complete { finish(completed: true) }
     }
 
