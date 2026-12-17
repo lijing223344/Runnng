@@ -43,7 +43,10 @@ struct HomeView: View {
         }
         .onChange(of: storage.recordsRevision) { _, _ in refreshDashboard() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { refreshDashboard() }
+            if phase == .active {
+                refreshDashboard()
+                if storage.watchPending != nil { PhoneConnectivityManager.shared.syncPlansToWatch() }
+            }
         }
     }
 
@@ -68,6 +71,12 @@ struct HomeView: View {
                     }
                     weekBand
                         .dynamicTypeSize(roomy ? .xLarge ... .accessibility5 : .xSmall ... .accessibility5)
+                    if storage.watchPending != nil, let plan = storage.watchDraft {
+                        Label("watch_queued".localized + " · " + plan.name, systemImage: "applewatch")
+                            .font(.subheadline)
+                            .foregroundStyle(DS.Colors.textSecondary)
+                            .accessibilityIdentifier("watch_pending_plan")
+                    }
                     let tools = typeSize.isAccessibilitySize
                         ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
                     tools {

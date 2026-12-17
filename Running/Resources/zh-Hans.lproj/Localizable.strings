@@ -1038,3 +1038,10 @@
 "input_clear_value" = "清空输入";
 "group_pause_named" = "暂停第 %d 组，%@";
 "group_resume_named" = "继续第 %d 组，%@";
+
+"watch_send" = "发送到手表";
+"watch_received" = "手表已收到";
+"watch_queued" = "待同步";
+"watch_send_failed" = "发送失败，重试";
+"watch_install" = "请检查手表 App";
+"watch_unavailable_plan" = "此计划不支持手表";

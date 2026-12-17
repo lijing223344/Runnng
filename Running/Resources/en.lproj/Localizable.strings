@@ -1036,3 +1036,10 @@
 "input_clear_value" = "Clear input";
 "group_pause_named" = "Pause group %d, %@";
 "group_resume_named" = "Resume group %d, %@";
+
+"watch_send" = "Send to Watch";
+"watch_received" = "Received on Watch";
+"watch_queued" = "Pending sync";
+"watch_send_failed" = "Send failed. Retry";
+"watch_install" = "Check Watch app";
+"watch_unavailable_plan" = "Plan unavailable";

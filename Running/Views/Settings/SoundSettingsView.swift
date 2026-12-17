@@ -60,7 +60,7 @@ struct SoundSettingsView: View {
                         .onChange(of: settings.soundConfig.volume) { _, value in
                             soundManager.setVolume(value)
                             storage.saveSettings(settings)
-                            PhoneConnectivityManager.shared.syncSoundVolumeToWatch(value)
+                            PhoneConnectivityManager.shared.volumeDidChange()
                         }
 
                     Image(systemName: "speaker.wave.3.fill")
@@ -91,7 +91,7 @@ struct SoundSettingsView: View {
                         .onChange(of: settings.soundConfig.vibrationEnabled) { _, enabled in
                             soundManager.setVibrationEnabled(enabled)
                             storage.saveSettings(settings)
-                            PhoneConnectivityManager.shared.syncVibrationToWatch(enabled)
+                            PhoneConnectivityManager.shared.syncPlansToWatch()
                         }
                 }
             }

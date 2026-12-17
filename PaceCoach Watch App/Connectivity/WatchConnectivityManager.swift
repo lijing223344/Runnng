@@ -1,6 +1,7 @@
 import Foundation
 import WatchConnectivity
 import Combine
+import OSLog
 
 /// Manages Watch Connectivity on the watchOS side.
 /// Receives plans from iPhone, sends training records back.
@@ -8,7 +9,12 @@ class WatchConnectivityManager: NSObject, ObservableObject {
     static let shared = WatchConnectivityManager()
 
     @Published var receivedPlans: [SavedPlan] = []
-    @Published var isReachable: Bool = false
+    @Published private(set) var isReachable = false
+    @Published private var requestID: UUID?
+    var isSyncing: Bool { requestID != nil }
+    @Published private(set) var preparedID: String?
+    private let preparedKey = "watch_prepared_plan"
+    private let revisionKey = "watch_plan_revision"
 
     @Published private(set) var pendingCount = 0
 
@@ -33,6 +39,7 @@ class WatchConnectivityManager: NSObject, ObservableObject {
 
     // MARK: - Local Storage
 
+    private let logger = Logger(subsystem: "com.pacecoach.watch", category: "sync")
     private let plansKey = "watch_saved_plans"
 
     private func loadLocalPlans() {
@@ -41,6 +48,7 @@ class WatchConnectivityManager: NSObject, ObservableObject {
             return
         }
         receivedPlans = plans.filter(WatchPlanPolicy.includes)
+        preparedID = UserDefaults.standard.string(forKey: preparedKey)
     }
 
     private func saveLocalPlans() {
@@ -64,12 +72,13 @@ class WatchConnectivityManager: NSObject, ObservableObject {
         DispatchQueue.main.async { [weak self] in self?.pendingCount = count }
     }
 
-    private func addPendingRecord(_ record: TrainingRecord) {
+    func sendTrainingRecord(_ record: TrainingRecord) {
         pendingQueue.async { [weak self] in
             guard let self else { return }
             guard !self.pendingRecords.contains(where: { $0.id == record.id }) else { return }
             self.pendingRecords.append(record)
             self.savePendingRecords()
+            self.transmit(record)
         }
     }
 
@@ -85,7 +94,7 @@ class WatchConnectivityManager: NSObject, ObservableObject {
     /// Retry sending all pending records when iPhone becomes reachable
     func syncNow() {
         requestPlansSync()
-        if isReachable { flushPendingRecords() }
+        if isReachable && pendingCount > 0 { flushPendingRecords() }
     }
 
     private func flushPendingRecords() {
@@ -102,11 +111,6 @@ class WatchConnectivityManager: NSObject, ObservableObject {
 
     // MARK: - Send Training Record to iPhone
 
-    func sendTrainingRecord(_ record: TrainingRecord) {
-        addPendingRecord(record)
-        transmit(record)
-    }
-
     private func transmit(_ record: TrainingRecord) {
         let session = WCSession.default
         guard session.activationState == .activated,
@@ -122,6 +126,7 @@ class WatchConnectivityManager: NSObject, ObservableObject {
         if session.isReachable {
             session.sendMessage(message, replyHandler: { [weak self] reply in
                 guard reply["status"] as? String == "ok" else { return }
+                if let id = reply["id"] as? String, id != record.id.uuidString { return }
                 self?.removePendingRecord(record.id)
             }, errorHandler: { _ in enqueueOnce() })
         } else {
@@ -154,38 +159,41 @@ class WatchConnectivityManager: NSObject, ObservableObject {
 
     // MARK: - Request Plans from iPhone
 
-    func requestPlansSync() {
-        guard WCSession.default.activationState == .activated else { return }
-
-        if WCSession.default.isReachable {
-            // Interactive request — iPhone replies with plans immediately
-            WCSession.default.sendMessage(
-                ["type": "request_plans"],
-                replyHandler: { [weak self] reply in
-                    guard let data = reply["plans"] as? Data,
-                          let plans = try? JSONDecoder().decode([SavedPlan].self, from: data) else { return }
-                    DispatchQueue.main.async {
-                        self?.receivedPlans = plans.filter(WatchPlanPolicy.includes)
-                        self?.saveLocalPlans()
-                    }
-                },
-                errorHandler: { [weak self] _ in
-                    // 交互请求失败（如手机端 App 未运行）——回退到 applicationContext 兜底刷新
-                    guard let self else { return }
-                    let context = WCSession.default.receivedApplicationContext
-                    if !context.isEmpty {
-                        self.handleUnifiedContext(context)
-                    }
-                }
-            )
-        } else {
-            // Not reachable — check if applicationContext has plans we haven't applied yet
-            let context = WCSession.default.receivedApplicationContext
-            if !context.isEmpty {
-                handleUnifiedContext(context)
-            }
-        }
+    // WCSession may still report reachable after the phone goes offline.
+    // Only a live reply or interactive push confirms contact, never cached data.
+    private func updateContact(_ live: Bool) {
+        if requestID != nil { requestID = nil }
+        guard isReachable != live else { return }
+        isReachable = live
+        if live && pendingCount > 0 { flushPendingRecords() }
     }
+
+    func requestPlansSync() {
+        let session = WCSession.default
+        guard session.activationState == .activated else { return }
+        guard session.isReachable else {
+            updateContact(false)
+            handleUnifiedContext(session.receivedApplicationContext)
+            return
+        }
+        guard requestID == nil else { return }
+        let id = UUID()
+        requestID = id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self, self.requestID == id else { return }
+            self.updateContact(false)
+        }
+        session.sendMessage(["type": "request_plans"], replyHandler: { [weak self] reply in
+            self?.applyPlans(from: reply, interactive: true)
+        }, errorHandler: { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self, self.requestID == id else { return }
+                self.updateContact(false)
+                self.handleUnifiedContext(session.receivedApplicationContext)
+            }
+        })
+    }
+
     // MARK: - Debug Sample Data
 
     #if DEBUG
@@ -257,40 +265,35 @@ class WatchConnectivityManager: NSObject, ObservableObject {
 
 extension WatchConnectivityManager: WCSessionDelegate {
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
-        DispatchQueue.main.async {
-            self.isReachable = session.isReachable
-        }
-        if activationState == .activated {
-            // Try interactive sync first
-            requestPlansSync()
-            flushPendingRecords()
-
-            // Also apply any pending applicationContext (works even if not reachable)
-            let context = session.receivedApplicationContext
-            if !context.isEmpty {
-                handleUnifiedContext(context)
-            }
-        }
+        guard activationState == .activated else { return }
+        handleUnifiedContext(session.receivedApplicationContext)
+        DispatchQueue.main.async { self.requestPlansSync() }
+        flushPendingRecords()
     }
 
     func sessionReachabilityDidChange(_ session: WCSession) {
         DispatchQueue.main.async {
-            self.isReachable = session.isReachable
-        }
-        // P3: retry pending records when iPhone becomes reachable
-        if session.isReachable {
-            flushPendingRecords()
+            if session.isReachable { self.syncNow() }
+            else { self.updateContact(false) }
         }
     }
 
     // Receive plans pushed from iPhone
     func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        if message["type"] as? String == "sync_plans" {
+            applyPlans(from: message, interactive: true)
+            return
+        }
         handleReceivedMessage(message)
     }
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
-        handleReceivedMessage(message)
-        replyHandler(["status": "ok"])
+        if message["type"] as? String == "sync_plans" {
+            applyPlans(from: message, interactive: true, reply: replyHandler)
+        } else {
+            handleReceivedMessage(message)
+            replyHandler(["status": "ok"])
+        }
     }
 
     func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
@@ -319,68 +322,97 @@ extension WatchConnectivityManager: WCSessionDelegate {
         case "sync_plans":
             applyPlans(from: message)
         case "sync_language":
-            applyLanguage(from: message)
+            DispatchQueue.main.async { self.applyLanguage(from: message) }
         case "sync_vibration":
-            applyVibration(from: message)
+            DispatchQueue.main.async { self.applyVibration(from: message) }
         case "sync_sound_volume":
-            applySoundVolume(from: message)
+            DispatchQueue.main.async { self.applySoundVolume(from: message) }
         default:
             break
         }
     }
 
-    /// Handle merged applicationContext that has no "type" key,
-    /// but may contain "plans" and/or "language" simultaneously.
     private func handleUnifiedContext(_ context: [String: Any]) {
         if context["plans"] != nil {
             applyPlans(from: context)
-        }
-        if context["language"] != nil {
-            applyLanguage(from: context)
-        }
-        if context["vibrationEnabled"] != nil {
-            applyVibration(from: context)
-        }
-        if context["soundVolume"] != nil {
-            applySoundVolume(from: context)
+        } else {
+            DispatchQueue.main.async { self.applyPreferences(context) }
         }
     }
 
-    private func applyPlans(from message: [String: Any]) {
+    private func applyPreferences(_ context: [String: Any]) {
+        applyLanguage(from: context)
+        applyVibration(from: context)
+        applySoundVolume(from: context)
+    }
+
+    private func applyPlans(from message: [String: Any], interactive: Bool = false, reply: (([String: Any]) -> Void)? = nil) {
         guard let data = message["plans"] as? Data,
-              let plans = try? JSONDecoder().decode([SavedPlan].self, from: data) else { return }
+              let plans = try? JSONDecoder().decode([SavedPlan].self, from: data) else {
+            reply?(["status": "invalid"])
+            return
+        }
+        let accepted = plans.filter(WatchPlanPolicy.includes)
+        let prepared = message["preparedID"] as? String
+        let revision = message["revision"] as? Double
+        let token = message["handoff"] as? String
+        if let prepared {
+            guard let plan = accepted.first(where: { $0.id.uuidString == prepared }),
+                  !WatchTrainingTimeline.choices(for: plan).isEmpty else {
+                reply?(["status": "invalid"])
+                return
+            }
+        }
         DispatchQueue.main.async {
-            self.receivedPlans = plans.filter(WatchPlanPolicy.includes)
-            self.saveLocalPlans()
+            if interactive { self.updateContact(WCSession.default.isReachable) }
+            let defaults = UserDefaults.standard
+            // A delayed cached context must not undo a newer pull or live message.
+            if let revision, revision < defaults.double(forKey: self.revisionKey) {
+                reply?(["status": "stale"])
+                return
+            }
+            if let revision { defaults.set(revision, forKey: self.revisionKey) }
+            self.applyPreferences(message)
+            if defaults.data(forKey: self.plansKey) != data {
+                self.receivedPlans = accepted
+                if accepted.count == plans.count {
+                    defaults.set(data, forKey: self.plansKey)
+                } else {
+                    self.saveLocalPlans()
+                }
+            }
+            if prepared != self.preparedID {
+                defaults.set(prepared, forKey: self.preparedKey)
+                self.preparedID = prepared
+            }
+            guard let prepared else { reply?(["status": "invalid"]); return }
+            self.logger.info("Validated plan \(prepared, privacy: .public) awaiting watch start")
+            var receipt = ["status": "ok", "preparedID": prepared, "type": "plan_received"]
+            receipt["handoff"] = token
+            if let reply {
+                reply(receipt)
+            } else if token != nil && WCSession.default.isReachable {
+                WCSession.default.sendMessage(receipt, replyHandler: nil)
+            }
         }
     }
 
     private func applyLanguage(from message: [String: Any]) {
-        if let lang = message["language"] as? String {
-            DispatchQueue.main.async {
-                UserDefaults.standard.set(lang, forKey: "app_language")
-                WatchLocalizationManager.shared.refresh()
-            }
+        if let lang = message["language"] as? String, UserDefaults.standard.string(forKey: "app_language") != lang {
+            UserDefaults.standard.set(lang, forKey: "app_language")
+            WatchLocalizationManager.shared.refresh()
         }
     }
 
     private func applyVibration(from message: [String: Any]) {
         if let enabled = message["vibrationEnabled"] as? Bool {
-            DispatchQueue.main.async {
-                WatchHapticManager.shared.phoneEnabled = enabled
-            }
+            WatchHapticManager.shared.phoneEnabled = enabled
         }
     }
 
     private func applySoundVolume(from message: [String: Any]) {
-        if let volume = message["soundVolume"] as? Float {
-            DispatchQueue.main.async {
-                WatchSoundManager.shared.setVolume(volume)
-            }
-        } else if let volume = message["soundVolume"] as? Double {
-            DispatchQueue.main.async {
-                WatchSoundManager.shared.setVolume(Float(volume))
-            }
+        if let volume = message["soundVolume"] as? NSNumber {
+            WatchSoundManager.shared.setVolume(volume.floatValue)
         }
     }
 }

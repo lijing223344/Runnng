@@ -317,23 +317,26 @@ struct PaceRunSetupView: View {
                     .foregroundStyle(DS.Colors.textTertiary)
             }
 
-            Button(action: isHistoryTab ? startSelectedHistoryPlan : startSelectedTraining) {
-                HStack(spacing: DS.Space.sm) {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 13, weight: .medium))
-                    Text(buttonTitle)
-                        .font(.system(size: 16, weight: .medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+            HStack(spacing: DS.Space.sm) {
+                WatchSendButton(enabled: canStart && (!isHistoryTab || selectedCount == 1), makePlan: watchPlan)
+                Button(action: isHistoryTab ? startSelectedHistoryPlan : startSelectedTraining) {
+                    HStack(spacing: DS.Space.sm) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 13, weight: .medium))
+                        Text(buttonTitle)
+                            .font(.system(size: 16, weight: .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .foregroundStyle(canStart ? DS.Colors.bg : DS.Colors.textTertiary)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .trainingPrimaryActionSurface(isEnabled: canStart, colors: [DS.Colors.paceRun])
                 }
-                .foregroundStyle(canStart ? DS.Colors.bg : DS.Colors.textTertiary)
-                .frame(maxWidth: .infinity)
-                .frame(height: 52)
-                .trainingPrimaryActionSurface(isEnabled: canStart, colors: [DS.Colors.paceRun])
+                .disabled(!canStart)
+                .buttonStyle(ScaleButtonStyle())
+                .accessibilityIdentifier("pace_start_training_button")
             }
-            .disabled(!canStart)
-            .buttonStyle(ScaleButtonStyle())
-            .accessibilityIdentifier("pace_start_training_button")
         }
         .padding(.horizontal, DS.Space.page)
         .padding(.top, DS.Space.md)
@@ -366,10 +369,28 @@ struct PaceRunSetupView: View {
         addGroup()
     }
 
-    private func startSelectedTraining() {
+    private func selectedTraining() -> PaceRunTraining? {
         var launch = normalizedTraining(training)
         launch.groups = launch.groups.filter { selectedGroupIDs.contains($0.id) }
-        guard !launch.groups.isEmpty else { return }
+        return launch.groups.isEmpty ? nil : launch
+    }
+
+    private func watchPlan() -> SavedPlan? {
+        if isHistoryTab {
+            guard selectedHistoryPlans.count == 1, var plan = selectedHistoryPlans.first else { return nil }
+            guard var snapshot = decodePacePlan(plan) else { return nil }
+            snapshot.countdownSeconds = max(1, training.countdownSeconds)
+            guard let data = try? JSONEncoder().encode(snapshot) else { return nil }
+            plan.configData = data
+            plan.lastUsedAt = Date()
+            return plan
+        }
+        guard let launch = selectedTraining(), let data = try? JSONEncoder().encode(launch) else { return nil }
+        return SavedPlan(name: inferredPlanName(groups: launch.groups), trainingType: .paceRun, configData: data)
+    }
+
+    private func startSelectedTraining() {
+        guard let launch = selectedTraining() else { return }
         rememberPlanUsage(for: launch)
         trainingToStart = launch
     }

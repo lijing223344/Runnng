@@ -45,10 +45,20 @@ struct QuickIntervalView: View {
         .navigationTitle("quick_timer".localized)
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            ToolAction(title: "start_training".localized, icon: "play.fill", id: "quick_start") {
-                StorageManager.shared.quickInterval = plan
-                session = QuickIntervalSchedule(plan)
+            HStack(spacing: 0) {
+                WatchSendButton(enabled: plan.isValid) {
+                    guard let data = try? JSONEncoder().encode(plan.training) else { return nil }
+                    let title = "\(plan.work) / \(plan.rest) × \(plan.rounds)"
+                    return SavedPlan(name: title, trainingType: .intervalTraining, configData: data)
+                }
+                .padding(.leading, DS.Space.page)
+                ToolAction(title: "start_training".localized, icon: "play.fill", id: "quick_start") {
+                    StorageManager.shared.quickInterval = plan
+                    session = QuickIntervalSchedule(plan)
+                }
             }
+            .frame(maxWidth: 600)
+            .background(DS.Colors.bg)
         }
         .onChange(of: plan) { _, updated in StorageManager.shared.quickInterval = updated }
         .sheet(item: $editing) { field in

@@ -89,7 +89,7 @@ struct LanguageSettingsView: View {
         storage.saveSettings(settings)
         localization.setLanguage(language)
         // Sync language to Watch
-        PhoneConnectivityManager.shared.syncLanguageToWatch(language)
+        PhoneConnectivityManager.shared.syncPlansToWatch()
     }
 }
 

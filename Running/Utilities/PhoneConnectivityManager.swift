@@ -1,6 +1,7 @@
 import Foundation
 import WatchConnectivity
 import Combine
+import OSLog
 
 /// Manages Watch Connectivity on the iPhone side.
 /// Sends plans to Watch, receives training records back.
@@ -9,6 +10,16 @@ class PhoneConnectivityManager: NSObject, ObservableObject {
 
     @Published var isWatchReachable: Bool = false
     @Published var isPaired: Bool = false
+
+    enum Delivery: String {
+        case delivered = "watch_received"
+        case queued = "watch_queued"
+        case failed = "watch_send_failed"
+        case unavailable = "watch_install"
+        case invalid = "watch_unavailable_plan"
+    }
+
+    private let logger = Logger(subsystem: "com.pacecoach.phone", category: "watch")
 
     private override init() {
         super.init()
@@ -19,39 +30,89 @@ class PhoneConnectivityManager: NSObject, ObservableObject {
         }
     }
 
-    /// Keep the last context current even when a live message reaches the watch.
-    /// Otherwise relaunching offline can restore older plans or preferences.
-    private func sendUnifiedApplicationContext(immediate: [String: Any]? = nil, sendPlans: Bool = false) {
-        guard WCSession.isSupported(), WCSession.default.activationState == .activated else { return }
-        let session = WCSession.default
-        guard session.isPaired else { return }
-        let context = WatchSyncPayloadBuilder.makeContext(
-            plans: StorageManager.shared.loadPlans(),
-            settings: StorageManager.shared.loadSettings()
+    // A saved plan can be sent twice with different preparation times.
+    // Only the matching attempt may complete the pending delivery.
+    let receipts = PassthroughSubject<(String, Delivery), Never>()
+
+    private func snapshot() -> [String: Any] {
+        let storage = StorageManager.shared
+        var context = WatchSyncPayloadBuilder.makeContext(
+            plans: storage.loadWatchPlans(), settings: storage.loadSettings()
         )
-        try? session.updateApplicationContext(context)
-        guard session.isReachable else { return }
-        if sendPlans, let plans = context["plans"] as? Data {
-            session.sendMessage(["type": "sync_plans", "plans": plans], replyHandler: nil)
-        } else if let immediate {
-            session.sendMessage(immediate, replyHandler: nil)
+        context["preparedID"] = storage.watchDraft?.id.uuidString
+        context["handoff"] = storage.watchPending
+        context["revision"] = Date().timeIntervalSince1970
+        return context
+    }
+
+    private func acceptReceipt(_ reply: [String: Any]) {
+        guard let token = reply["handoff"] as? String,
+              StorageManager.shared.confirmWatchPlan(reply) else { return }
+        logger.info("Watch validated the pending plan")
+        receipts.send((token, .delivered))
+    }
+
+    private var pendingVolumeUpdate: Task<Void, Never>?
+
+    // Coalesce slider events so a drag does not send the whole library per frame.
+    func volumeDidChange() {
+        pendingVolumeUpdate?.cancel()
+        pendingVolumeUpdate = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            syncPlansToWatch()
         }
     }
 
+    // Use the same snapshot for interactive, background and pull paths.
     func syncPlansToWatch() {
-        sendUnifiedApplicationContext(sendPlans: true)
+        guard WCSession.isSupported() else { return }
+        let session = WCSession.default
+        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
+        var context = snapshot()
+        let token = context["handoff"] as? String
+        do {
+            guard context["plans"] != nil else { throw CocoaError(.coderInvalidValue) }
+            try session.updateApplicationContext(context)
+        } catch {
+            logger.error("Watch context failed: \(error.localizedDescription)")
+            if let token { receipts.send((token, .failed)) }
+            return
+        }
+        guard session.isReachable else {
+            if let token { receipts.send((token, .queued)) }
+            return
+        }
+        context["type"] = "sync_plans"
+        guard let token else {
+            session.sendMessage(context, replyHandler: nil)
+            return
+        }
+        session.sendMessage(context, replyHandler: { reply in
+            DispatchQueue.main.async {
+                if reply["status"] as? String == "invalid" {
+                    if token == StorageManager.shared.watchPending { self.receipts.send((token, .invalid)) }
+                } else {
+                    self.acceptReceipt(reply)
+                }
+            }
+        }, errorHandler: { _ in
+            DispatchQueue.main.async {
+                if token == StorageManager.shared.watchPending { self.receipts.send((token, .queued)) }
+            }
+        })
     }
 
-    func syncLanguageToWatch(_ language: String) {
-        sendUnifiedApplicationContext(immediate: ["type": "sync_language", "language": language])
-    }
-
-    func syncVibrationToWatch(_ enabled: Bool) {
-        sendUnifiedApplicationContext(immediate: ["type": "sync_vibration", "vibrationEnabled": enabled])
-    }
-
-    func syncSoundVolumeToWatch(_ volume: Float) {
-        sendUnifiedApplicationContext(immediate: ["type": "sync_sound_volume", "soundVolume": volume])
+    func sendToWatch(_ plan: SavedPlan, token: UUID) {
+        guard WCSession.isSupported(), WCSession.default.activationState == .activated,
+              WCSession.default.isPaired, WCSession.default.isWatchAppInstalled else {
+            receipts.send((token.uuidString, .unavailable))
+            return
+        }
+        guard StorageManager.shared.stageWatchPlan(plan, token: token) else {
+            receipts.send((token.uuidString, .invalid))
+            return
+        }
+        syncPlansToWatch()
     }
 }
 
@@ -63,7 +124,7 @@ extension PhoneConnectivityManager: WCSessionDelegate {
             self.isWatchReachable = session.isReachable
             self.isPaired = session.isPaired
             if activationState == .activated, session.isPaired {
-                self.sendUnifiedApplicationContext()
+                self.syncPlansToWatch()
             }
         }
     }
@@ -98,18 +159,17 @@ extension PhoneConnectivityManager: WCSessionDelegate {
         switch type {
         case "request_plans":
             DispatchQueue.main.async {
-                let plans = WatchSyncPayloadBuilder.runnableOnWatch(StorageManager.shared.loadPlans())
-                if let data = try? JSONEncoder().encode(plans) {
-                    replyHandler(["plans": data])
-                } else {
-                    replyHandler(["error": "encode_failed"])
-                }
+                replyHandler(self.snapshot())
             }
         case "training_record":
             // A reachable watch uses the reply path. Acknowledge only after
             // the same idempotent write used by background delivery.
             DispatchQueue.main.async {
-                replyHandler(["status": self.storeTrainingRecord(message) != nil ? "ok" : "invalid"])
+                guard let id = self.storeTrainingRecord(message) else {
+                    replyHandler(["status": "invalid"])
+                    return
+                }
+                replyHandler(["status": "ok", "id": id.uuidString])
             }
         default:
             replyHandler(["error": "unknown"])
@@ -145,6 +205,9 @@ extension PhoneConnectivityManager: WCSessionDelegate {
                       WCSession.default.activationState == .activated else { return }
                 WCSession.default.transferUserInfo(["type": "record_saved", "id": id.uuidString])
             }
+
+        case "plan_received":
+            DispatchQueue.main.async { self.acceptReceipt(message) }
 
         case "plan_used":
             guard let idString = message["planId"] as? String,

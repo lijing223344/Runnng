@@ -81,3 +81,56 @@ final class WatchSyncPayloadBuilderTests: XCTestCase {
         XCTAssertEqual(sent.map(\.name), ["Intervals", "Pace", "Unreadable"])
     }
 }
+
+extension WatchSyncPayloadBuilderTests {
+    @MainActor
+    func testWatchDraftSurvivesRefreshWithoutStartingOrReplacingPhoneHistory() throws {
+        let storage = StorageManager.shared
+        storage.resetForUITests()
+        defer { storage.resetForUITests() }
+        let old = SavedPlan(name: "Old", configData: try JSONEncoder().encode(PaceRunTraining(groups: [PaceRunGroup()])))
+        storage.addPlan(old)
+        let plan = SavedPlan(name: "AW1216", trainingType: .intervalTraining,
+                             configData: try JSONEncoder().encode(QuickInterval(work: 10, rest: 15, rounds: 2).training))
+        XCTAssertTrue(storage.stageWatchPlan(plan))
+        XCTAssertEqual(storage.loadWatchPlans().map(\.id), [plan.id, old.id])
+        XCTAssertEqual(storage.loadPlans().map(\.id), [old.id])
+        XCTAssertTrue(storage.loadTrainingRecords().isEmpty)
+        let group = IntervalGroup(athletes: ["private"])
+        let team = SavedPlan(trainingType: .intervalTraining,
+                             configData: try JSONEncoder().encode(IntervalTraining(groups: [group])))
+        XCTAssertFalse(storage.stageWatchPlan(team))
+        XCTAssertEqual(storage.loadWatchPlans().first?.id, plan.id)
+        XCTAssertTrue(storage.stageWatchPlan(old))
+        XCTAssertEqual(storage.loadWatchPlans().map(\.id), [old.id])
+        storage.deletePlan(old)
+        XCTAssertTrue(storage.loadWatchPlans().isEmpty)
+    }
+}
+
+extension WatchSyncPayloadBuilderTests {
+    @MainActor
+    func testOnlyCurrentValidatedPlanAndAttemptCanClearPendingDelivery() throws {
+        let storage = StorageManager.shared
+        storage.resetForUITests()
+        defer { storage.resetForUITests() }
+        let plan = SavedPlan(trainingType: .intervalTraining, configData: try JSONEncoder().encode(QuickInterval().training))
+        let first = UUID(), latest = UUID()
+        XCTAssertTrue(storage.stageWatchPlan(plan, token: first))
+        XCTAssertTrue(storage.stageWatchPlan(plan, token: latest))
+        var receipt = ["status": "ok", "preparedID": plan.id.uuidString, "handoff": first.uuidString]
+        XCTAssertFalse(storage.confirmWatchPlan(receipt))
+        receipt["handoff"] = latest.uuidString
+        receipt["preparedID"] = UUID().uuidString
+        XCTAssertFalse(storage.confirmWatchPlan(receipt))
+        receipt["preparedID"] = plan.id.uuidString
+        receipt["status"] = "invalid"
+        XCTAssertFalse(storage.confirmWatchPlan(receipt))
+        XCTAssertEqual(storage.watchPending, latest.uuidString)
+        receipt["status"] = "ok"
+        XCTAssertTrue(storage.confirmWatchPlan(receipt))
+        XCTAssertNil(storage.watchPending)
+        XCTAssertFalse(storage.confirmWatchPlan(receipt))
+        XCTAssertEqual(storage.loadWatchPlans().first?.id, plan.id)
+    }
+}

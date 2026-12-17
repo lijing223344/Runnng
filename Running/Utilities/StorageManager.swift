@@ -13,6 +13,8 @@ class StorageManager: ObservableObject {
         static let trainingRecords = "training_records"; static let isLoggedIn = "is_logged_in"; static let isGuest = "is_guest"
         static let paceRunTraining = "pace_run_training"; static let intervalTraining = "interval_training_single"; static let savedPlans = "saved_plans"
         static let miniHurdleProfiles = "mini_hurdle_profiles"; static let selectedMiniHurdleProfileID = "selected_mini_hurdle_profile_id"
+        static let watchDraft = "watch_draft"
+        static let watchPending = "watch_pending_send"
         static let quickInterval = "quick_interval"
         static let metronome = "metronome"
         static let soundCueMigration = "sound_cue_migration_v1"
@@ -106,6 +108,8 @@ class StorageManager: ObservableObject {
             Keys.fieldTestSettings
         ]
 
+        defaults.removeObject(forKey: scopedKey(Keys.watchDraft, userId: userId))
+        defaults.removeObject(forKey: scopedKey(Keys.watchPending, userId: userId))
         defaults.removeObject(forKey: scopedKey(Keys.quickInterval, userId: userId))
         defaults.removeObject(forKey: scopedKey(Keys.metronome, userId: userId))
         for baseKey in baseKeysToDelete {
@@ -344,6 +348,41 @@ class StorageManager: ObservableObject {
 
     // MARK: - Saved Plans
 
+    // A handoff is the latest selection, not a completed or started phone workout.
+    // Keep it through context refreshes, manual pulls and relaunches.
+    var watchDraft: SavedPlan? {
+        guard let data = defaults.data(forKey: scopedKey(Keys.watchDraft)) else { return nil }
+        return try? JSONDecoder().decode(SavedPlan.self, from: data)
+    }
+
+    var watchPending: String? { defaults.string(forKey: scopedKey(Keys.watchPending)) }
+
+    @discardableResult
+    func confirmWatchPlan(_ reply: [String: Any]) -> Bool {
+        guard let token = watchPending, let draft = watchDraft,
+              reply["status"] as? String == "ok",
+              reply["preparedID"] as? String == draft.id.uuidString,
+              reply["handoff"] as? String == token else { return false }
+        objectWillChange.send()
+        defaults.removeObject(forKey: scopedKey(Keys.watchPending))
+        return true
+    }
+
+    func stageWatchPlan(_ plan: SavedPlan, token: UUID = UUID()) -> Bool {
+        guard !WatchTrainingTimeline.choices(for: plan).isEmpty,
+              let data = try? JSONEncoder().encode(plan) else { return false }
+        objectWillChange.send()
+        defaults.set(data, forKey: scopedKey(Keys.watchDraft))
+        defaults.set(token.uuidString, forKey: scopedKey(Keys.watchPending))
+        return true
+    }
+
+    func loadWatchPlans() -> [SavedPlan] {
+        let plans = loadPlans()
+        guard let draft = watchDraft else { return plans }
+        return [draft] + plans.filter { $0.id != draft.id && $0.configData != draft.configData }
+    }
+
     func savePlans(_ plans: [SavedPlan]) {
         let key = scopedKey(Keys.savedPlans)
         if let data = try? JSONEncoder().encode(plans) {
@@ -369,7 +408,13 @@ class StorageManager: ObservableObject {
         return []
     }
     func addPlan(_ plan: SavedPlan) { var plans = loadPlans(); plans.append(plan); savePlans(plans) }
-    func deletePlan(_ plan: SavedPlan) { var plans = loadPlans(); plans.removeAll { $0.id == plan.id }; savePlans(plans) }
+    func deletePlan(_ plan: SavedPlan) {
+        if watchDraft?.id == plan.id {
+            defaults.removeObject(forKey: scopedKey(Keys.watchDraft))
+            defaults.removeObject(forKey: scopedKey(Keys.watchPending))
+        }
+        savePlans(loadPlans().filter { $0.id != plan.id })
+    }
     func updatePlan(_ plan: SavedPlan) { var plans = loadPlans(); if let idx = plans.firstIndex(where: { $0.id == plan.id }) { plans[idx] = plan }; savePlans(plans) }
 
     // Regenerating the same session assigns new IDs to the plan, groups
@@ -648,7 +693,7 @@ class StorageManager: ObservableObject {
         keysToClear.forEach { defaults.removeObject(forKey: $0) }
 
         let scopedPrefixes = [
-            "\(Keys.quickInterval)::", "\(Keys.metronome)::",
+            "\(Keys.watchDraft)::", "\(Keys.watchPending)::", "\(Keys.quickInterval)::", "\(Keys.metronome)::",
             "\(Keys.settings)::",
             "\(Keys.paceRunConfigs)::",
             "\(Keys.intervalTrainings)::",
@@ -669,6 +714,8 @@ class StorageManager: ObservableObject {
             }
         }
 
+        defaults.removeObject(forKey: Keys.watchDraft)
+        defaults.removeObject(forKey: Keys.watchPending)
         defaults.removeObject(forKey: Keys.quickInterval)
         defaults.removeObject(forKey: Keys.metronome)
 
