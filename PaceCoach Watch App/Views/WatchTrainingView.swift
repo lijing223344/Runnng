@@ -139,7 +139,6 @@ struct WatchTrainingView: View {
 
     private func start() {
         guard timer == nil, !finished else { return }
-        WatchSoundManager.shared.beginTrainingRuntimeSupport()
         startedAt = .now
         anchor = now + Double(timeline.countdown)
         let clock = DispatchSource.makeTimerSource(queue: .main)

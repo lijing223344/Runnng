@@ -104,8 +104,10 @@ struct WatchTrainingLaunchView: View {
 
     private func launch(authorized: Bool) {
         guard choices.indices.contains(index), running == nil else { return }
+        let selected = choices[index]
+        WatchSoundManager.shared.beginTrainingRuntimeSupport(firstCue: selected.firstCue)
         workout.start(authorized: authorized)
-        running = choices[index]
+        running = selected
     }
 }
 

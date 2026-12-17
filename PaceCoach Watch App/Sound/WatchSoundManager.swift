@@ -36,21 +36,25 @@ final class WatchSoundManager: ObservableObject {
         }
     }
 
-    // Prepare the selected sound while workout access is checked. Do not
-    // activate the audio session, emit a haptic, or start the training clock.
-    func prepareFirstCue(_ cue: WatchTrainingTimeline.Cue) {
-        guard !servicesLost, volume > 0 else { return }
+    private func firstKey(_ cue: WatchTrainingTimeline.Cue) -> String? {
+        guard volume > 0 else { return nil }
         switch cue {
-        case .countdown(let sound): output.prepare(sound?.rawValue ?? "countdown_normal")
-        case .start(let sound), .split(let sound): output.prepare(sound.rawValue)
-        default: break
+        case .countdown(let sound): return sound?.rawValue ?? "countdown_normal"
+        case .start(let sound), .split(let sound): return sound.rawValue
+        default: return nil
         }
     }
 
-    func beginTrainingRuntimeSupport() {
+    // No activation, sound or haptics during the authorization check.
+    func prepareFirstCue(_ cue: WatchTrainingTimeline.Cue) {
+        guard !servicesLost, let key = firstKey(cue) else { return }
+        output.prepare(key)
+    }
+
+    func beginTrainingRuntimeSupport(firstCue: WatchTrainingTimeline.Cue) {
         training = true
         lastScheduledKey = ""
-        if !servicesLost { output.activate() }
+        if !servicesLost { output.activate(firstKey: firstKey(firstCue)) }
     }
 
     func endTrainingRuntimeSupport() {
@@ -126,7 +130,7 @@ nonisolated private final class WatchCueOutput: @unchecked Sendable {
         }
     }
 
-    func activate() {
+    func activate(firstKey: String? = nil) {
         queue.async { [self] in
             do {
                 try TrainingAudioSession.configure(training: true)
@@ -134,6 +138,14 @@ nonisolated private final class WatchCueOutput: @unchecked Sendable {
             } catch {
                 logger.error("Audio session failed: \(error.localizedDescription, privacy: .public)")
                 setActive(false)
+                return
+            }
+            guard let firstKey else { return }
+            // Warm the decoder only after the user has committed to starting.
+            // The timing path never waits for activation or preparation.
+            if (try? player(for: firstKey)?.prepareToPlay()) != true {
+                players[firstKey] = nil
+                logger.notice("Will retry first cue at playback")
             }
         }
     }
@@ -178,7 +190,7 @@ nonisolated private final class WatchCueOutput: @unchecked Sendable {
                     setActive(false)
                     return
                 }
-                player.currentTime = 0
+                if player.currentTime != 0 { player.currentTime = 0 }
                 player.volume = volume
                 // A manual test has no following beat and may need a cold audio start.
                 guard !training || ProcessInfo.processInfo.systemUptime - requestedAt < 0.5 else {
