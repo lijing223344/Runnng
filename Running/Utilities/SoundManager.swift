@@ -149,7 +149,11 @@ class SoundManager: ObservableObject {
         guard !servicesLost else { return false }
         retry?.cancel()
         retry = nil
-        if !isPrepared { ensurePrepared() } else { setupAudioSession() }
+        if !isPrepared {
+            ensurePrepared()
+        } else if !trainingAudioReady {
+            setupAudioSession()
+        }
         if !requiresActivation {
             ensureEngineRunning()
             if runtimeSupportRefCount > 0 { startKeepAlivePlayback() }
@@ -189,6 +193,11 @@ class SoundManager: ObservableObject {
         // Match previews, including the coach's choice of vibration-only training.
         updateIdleTimerDisabled(true)
         guard !isAudioDisabled else { return }
+        if runtimeSupportRefCount == 1, trainingAudioReady {
+            // The active preview session can carry the workout. Only its
+            // interruption preference changes until the last consumer ends.
+            try? AVAudioSession.sharedInstance().setPrefersNoInterruptionsFromSystemAlerts(true)
+        }
         _ = restoreTrainingAudio()
     }
 

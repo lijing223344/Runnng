@@ -106,6 +106,11 @@ final class FieldTestSpeechRendererTests: XCTestCase {
             XCTAssertGreaterThan(buffer.frameLength, 0)
             let samples = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))
             XCTAssertTrue(samples.contains { abs($0) > 0.01 })
+            let next = FieldTestSpeechRenderer(language: "en-US", target: format)
+            guard case .buffer(let repeated) = await next.render(phrase) else {
+                return XCTFail("A repeat preparation must still return the phrase")
+            }
+            XCTAssertTrue(repeated === buffer)
         }
     }
 

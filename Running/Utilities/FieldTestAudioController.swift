@@ -406,6 +406,17 @@ nonisolated final class FieldTestSpeechRenderer {
     // All voice and synthesizer access stays on this serial queue, including
     // cancellation. The independent timeout also covers the initial lookup.
     private nonisolated final class SpeechWorker: @unchecked Sendable {
+        // NSCache synchronizes access across preparations. Only finished,
+        // immutable mono buffers can be shared between training sessions.
+        private final class Clips: @unchecked Sendable {
+            let buffers = NSCache<NSString, AVAudioPCMBuffer>()
+
+            init() {
+                buffers.countLimit = 32
+                buffers.totalCostLimit = 6 * 1024 * 1024
+            }
+        }
+        private static let clips = Clips()
         private let queue = DispatchQueue(label: "com.pacecoach.field-voice", qos: .userInitiated)
         private let locale: String
         private var synthesizer: AVSpeechSynthesizer?
@@ -430,6 +441,11 @@ nonisolated final class FieldTestSpeechRenderer {
                 guard !once.completed else { return }
                 guard let voice = resolveVoice() else { once.resume(returning: .silent); return }
                 guard !once.completed else { return }
+                let key = "\(voice.identifier)|\(rate.bitPattern)|\(target.sampleRate.bitPattern)|\(text)"
+                if let buffer = Self.clips.buffers.object(forKey: key as NSString), buffer.format == target {
+                    once.resume(returning: .buffer(buffer))
+                    return
+                }
                 let utterance = AVSpeechUtterance(string: text)
                 utterance.voice = voice
                 utterance.rate = AVSpeechUtteranceDefaultSpeechRate * rate
@@ -438,7 +454,10 @@ nonisolated final class FieldTestSpeechRenderer {
                 guard !once.completed else { return }
                 let box = ChunkBox()
                 synth.write(utterance) { buffer in
-                    FieldTestSpeechRenderer.receive(buffer, box: box, target: target, once: once)
+                    FieldTestSpeechRenderer.receive(buffer, box: box, target: target, once: once) { clip in
+                        Self.clips.buffers.setObject(clip, forKey: key as NSString,
+                                                     cost: Int(clip.frameLength) * MemoryLayout<Float>.stride)
+                    }
                 }
             }
         }
@@ -476,7 +495,8 @@ nonisolated final class FieldTestSpeechRenderer {
         }
     }
 
-    private static func receive(_ buffer: AVAudioBuffer, box: ChunkBox, target: AVAudioFormat, once: Once) {
+    private static func receive(_ buffer: AVAudioBuffer, box: ChunkBox, target: AVAudioFormat,
+                                once: Once, cache: (AVAudioPCMBuffer) -> Void) {
         guard !once.completed else { return }
         // The final callback can be an empty PCM buffer, sometimes
         // repeated. Append audio only and complete the phrase once.
@@ -499,6 +519,8 @@ nonisolated final class FieldTestSpeechRenderer {
         box.ended = true
         if !box.invalid, let format = box.source,
            let joined = Self.joined(box.bytes, source: format, into: target) {
+            guard !once.completed else { return }
+            cache(joined)
             once.resume(returning: .buffer(joined))
         } else {
             once.resume(returning: .silent)
