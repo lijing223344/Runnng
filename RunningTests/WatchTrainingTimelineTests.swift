@@ -3,6 +3,19 @@ import XCTest
 
 @MainActor
 final class WatchTrainingTimelineTests: XCTestCase {
+    func testWakeupsLandOnPlanBoundariesEvenAfterLateUpdatesAndResumes() throws {
+        typealias Timeline = WatchTrainingTimeline
+        XCTAssertEqual(Timeline.nextUpdate(afterRemaining: 4, showingProgress: false), 1)
+        XCTAssertEqual(Timeline.nextUpdate(afterRemaining: 3.842, showingProgress: false), 0.842, accuracy: 1e-9)
+        XCTAssertEqual(Timeline.nextUpdate(afterRemaining: 8.07, showingProgress: true), 0.07, accuracy: 1e-9)
+        XCTAssertEqual(Timeline.nextUpdate(afterRemaining: 0.12, showingProgress: true), 0.12, accuracy: 1e-9)
+        XCTAssertEqual(Timeline.nextUpdate(afterRemaining: 7.9, showingProgress: true), 0.2)
+        XCTAssertGreaterThan(Timeline.nextUpdate(afterRemaining: 0.0001, showingProgress: true), 0)
+        let group = IntervalGroup(runTime: 2, restTime: 4, repetitions: 2)
+        XCTAssertEqual(try XCTUnwrap(Timeline(interval: group, countdown: 0)).firstCue, .start(group.startSound))
+        XCTAssertEqual(try XCTUnwrap(Timeline(interval: group, countdown: 5)).firstCue, .countdown(nil))
+    }
+
     func testDelayedCallbackOnlyPlaysTheCurrentUnexpiredEvent() throws {
         // Replay the 400 m model run during a plan refresh. A 0.843 s gap
         // crossed the second split at 13.8852 s by just 0.285 s.

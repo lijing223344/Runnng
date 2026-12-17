@@ -59,6 +59,18 @@ struct WatchTrainingTimeline: Identifiable {
         return .countdown(quickTick)
     }
 
+    // Plan the next wake-up against the actual second or stage boundary.
+    // During work a few progress updates per second suffice. Always derive the
+    // new position from the monotonic clock, never from the number of updates.
+    static func nextUpdate(afterRemaining remaining: Double, showingProgress: Bool) -> TimeInterval {
+        let untilChange = remaining - (ceil(remaining) - 1)
+        return max(0.002, min(showingProgress ? 0.2 : 1, untilChange))
+    }
+
+    var firstCue: Cue {
+        preparationCue(min(countdown, 3)) ?? previewCue
+    }
+
     var previewCue: Cue { steps[0].cue }
     private let lead: Int
     private let setRest: Double

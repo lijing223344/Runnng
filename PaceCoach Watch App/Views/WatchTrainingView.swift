@@ -13,7 +13,8 @@ struct WatchTrainingView: View {
     @Environment(\.isLuminanceReduced) private var dimmed
     @ObservedObject private var sound = WatchSoundManager.shared
     @State private var lastTick: TimeInterval?
-    @State private var timer: Timer?
+    @State private var nextTick: TimeInterval?
+    @State private var timer: DispatchSourceTimer?
     @State private var startedAt: Date?
     @State private var anchor: TimeInterval = 0
     @State private var held: TimeInterval?
@@ -141,24 +142,33 @@ struct WatchTrainingView: View {
         WatchSoundManager.shared.beginTrainingRuntimeSupport()
         startedAt = .now
         anchor = now + Double(timeline.countdown)
-        let clock = Timer(timeInterval: 0.08, repeats: true) { _ in
-            MainActor.assumeIsolated { tick() }
-        }
+        let clock = DispatchSource.makeTimerSource(queue: .main)
+        clock.setEventHandler { MainActor.assumeIsolated { tick() } }
         timer = clock
-        RunLoop.main.add(clock, forMode: .common)
+        clock.activate()
         tick()
         logger.info("Timer started local=\(isLocal) countdown=\(timeline.countdown) duration=\(timeline.duration)")
+    }
+
+    private func scheduleTick(remaining: Double, progress: Bool, sampledAt instant: TimeInterval) {
+        let delay = WatchTrainingTimeline.nextUpdate(afterRemaining: remaining, showingProgress: progress)
+        nextTick = instant + delay
+        timer?.schedule(deadline: .now() + max(0, delay - (now - instant)), leeway: .milliseconds(2))
     }
 
     private func tick() {
         guard timer != nil, !paused, !finished else { return }
         let instant = now
         let elapsed = instant - anchor
-        if let lastTick, instant - lastTick > 0.8 {
+        if let lastTick, instant - lastTick > 0.8, let nextTick, nextTick - lastTick < 0.8 {
             logger.notice("Tick gap seconds=\(instant - lastTick) elapsed=\(elapsed)")
         }
         lastTick = instant
+        if let target = nextTick, instant - target > 0.08 {
+            logger.notice("Late tick seconds=\(instant - target) elapsed=\(elapsed)")
+        }
         if elapsed < 0 {
+            scheduleTick(remaining: -elapsed, progress: false, sampledAt: instant)
             let value = Int(ceil(-elapsed))
             guard countdown != value else { return }
             countdown = value
@@ -171,6 +181,9 @@ struct WatchTrainingView: View {
             return
         }
         let next = timeline.reading(at: elapsed)
+        if next.phase != .complete {
+            scheduleTick(remaining: next.remaining, progress: true, sampledAt: instant)
+        }
         let cue = timeline.liveCue(from: reading, to: next)
         reading = next
         if let cue { haptic.emit(cue) }
@@ -181,14 +194,19 @@ struct WatchTrainingView: View {
         if let held {
             anchor += now - held
             self.held = nil
-            lastTick = now
+            lastTick = nil
+            nextTick = nil
             sound.recoverIfNeeded()
             logger.info("Resumed at \(now - anchor)")
             haptic.playResume()
+            tick()
             workout.paused(false)
         } else {
             tick()
             guard !finished else { return }
+            timer?.schedule(deadline: .distantFuture)
+            lastTick = nil
+            nextTick = nil
             held = now
             logger.info("Paused at \(now - anchor)")
             haptic.playPause()
@@ -205,7 +223,7 @@ struct WatchTrainingView: View {
         guard !finished else { return }
         finished = true
         confirmStop = false
-        timer?.invalidate()
+        timer?.cancel()
         timer = nil
         WatchSoundManager.shared.endTrainingRuntimeSupport()
         let elapsed = min(timeline.duration, (held ?? now) - anchor)

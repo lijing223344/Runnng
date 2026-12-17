@@ -78,7 +78,8 @@ struct WatchTrainingLaunchView: View {
         }
         .navigationTitle(choices.count > 1 && !plan.name.isEmpty ? plan.name : plan.trainingType.rawValue.localized)
         .task(id: checking) {
-            guard checking else { return }
+            guard checking, choices.indices.contains(index) else { return }
+            WatchSoundManager.shared.prepareFirstCue(choices[index].firstCue)
             let authorized = await workout.authorize()
             guard !Task.isCancelled else { return }
             checking = false

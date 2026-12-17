@@ -36,6 +36,17 @@ final class WatchSoundManager: ObservableObject {
         }
     }
 
+    // Prepare the selected sound while workout access is checked. Do not
+    // activate the audio session, emit a haptic, or start the training clock.
+    func prepareFirstCue(_ cue: WatchTrainingTimeline.Cue) {
+        guard !servicesLost, volume > 0 else { return }
+        switch cue {
+        case .countdown(let sound): output.prepare(sound?.rawValue ?? "countdown_normal")
+        case .start(let sound), .split(let sound): output.prepare(sound.rawValue)
+        default: break
+        }
+    }
+
     func beginTrainingRuntimeSupport() {
         training = true
         lastScheduledKey = ""
@@ -64,7 +75,9 @@ final class WatchSoundManager: ObservableObject {
     }
 
     func setVolume(_ newVolume: Float) {
-        volume = max(0, min(1, newVolume))
+        let clamped = max(0, min(1, newVolume))
+        guard volume != clamped else { return }
+        volume = clamped
         UserDefaults.standard.set(volume, forKey: "watch_sound_volume")
     }
 
@@ -138,26 +151,34 @@ nonisolated private final class WatchCueOutput: @unchecked Sendable {
         DispatchQueue.main.async { [report] in report(!value) }
     }
 
+    private func player(for key: String) throws -> AVAudioPlayer? {
+        if let cached = players[key] { return cached }
+        guard let buffer = render(key), let data = TrainingCueSynthesis.waveData(buffer) else { return nil }
+        let player = try AVAudioPlayer(data: data)
+        if players.count >= 10, let old = players.first(where: { !$0.value.isPlaying }) {
+            players[old.key] = nil
+        }
+        players[key] = player
+        return player
+    }
+
+    func prepare(_ key: String) {
+        queue.async { [self] in
+            do { _ = try player(for: key) }
+            catch { logger.notice("Will retry cue preparation at playback: \(error.localizedDescription)") }
+        }
+    }
+
     func play(_ key: String, volume: Float, training: Bool, requestedAt: TimeInterval) {
         queue.async { [self] in
             do {
                 if !active { try TrainingAudioSession.configure(training: training) }
-                let player: AVAudioPlayer
-                if let cached = players[key] {
-                    player = cached
-                    player.currentTime = 0
-                } else {
-                    guard let buffer = render(key), let data = TrainingCueSynthesis.waveData(buffer) else {
-                        logger.error("No audio for \(key, privacy: .public)")
-                        setActive(false)
-                        return
-                    }
-                    player = try AVAudioPlayer(data: data)
-                    if players.count >= 10, let old = players.first(where: { !$0.value.isPlaying }) {
-                        players[old.key] = nil
-                    }
-                    players[key] = player
+                guard let player = try player(for: key) else {
+                    logger.error("No audio for \(key, privacy: .public)")
+                    setActive(false)
+                    return
                 }
+                player.currentTime = 0
                 player.volume = volume
                 // A manual test has no following beat and may need a cold audio start.
                 guard !training || ProcessInfo.processInfo.systemUptime - requestedAt < 0.5 else {
