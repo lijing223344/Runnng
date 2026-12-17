@@ -3,6 +3,16 @@ import XCTest
 @testable import Running
 
 final class FieldTestScheduleTests: XCTestCase {
+    func testClockSampleDiscardsAReadInterruptedBetweenClocks() {
+        let second = UInt64(FieldTestHostClock.ticksPerSecond)
+        var host = [second, 2 * second, 3 * second, 3 * second + 4].makeIterator()
+        var running = [7 * second, 9 * second].makeIterator()
+        let result = FieldTestHostClock.sample(host: { host.next()! }, running: { running.next()! })
+        XCTAssertEqual(result.base, 3 * second + 2)
+        XCTAssertEqual(result.continuous, 9, accuracy: 1e-9)
+        XCTAssertEqual(FieldTestHostClock.ticks(after: 0.5, from: result.base), 3 * second + 2 + second / 2)
+    }
+
     private func tone(_ kind: FieldTestCue.Kind, at time: TimeInterval) -> FieldTestCue {
         FieldTestCue(time: time, kind: kind, deadline: nil)
     }

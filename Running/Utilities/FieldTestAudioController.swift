@@ -27,6 +27,24 @@ nonisolated enum FieldTestHostClock {
         Double(mach_continuous_time()) / ticksPerSecond
     }
 
+    /// Read both clocks together. If preempted between the reads, use the
+    /// tightest sample instead of shifting every cue by the scheduling delay.
+    static func sample(host: () -> UInt64 = mach_absolute_time,
+                       running: () -> UInt64 = mach_continuous_time) -> (base: UInt64, continuous: TimeInterval) {
+        let tolerance = ticksPerSecond / 48_000
+        var best = (span: UInt64.max, base: UInt64(0), continuous: 0.0)
+        for _ in 0..<3 {
+            let before = host()
+            let instant = running()
+            let span = host() - before
+            if span < best.span {
+                best = (span, before + span / 2, Double(instant) / ticksPerSecond)
+            }
+            if Double(span) <= tolerance { break }
+        }
+        return (best.base, best.continuous)
+    }
+
     /// The host time a number of seconds after `base` ticks.
     static func ticks(after seconds: TimeInterval, from base: UInt64 = mach_absolute_time()) -> UInt64 {
         base + UInt64(max(0, seconds) * ticksPerSecond)
@@ -791,8 +809,7 @@ final class FieldTestAudioController: ObservableObject {
 
     /// Queues everything still ahead of `time` against a fresh host-time anchor.
     private func schedule(from time: TimeInterval, reconnecting: Bool = false) {
-        let base = mach_absolute_time()
-        let continuous = FieldTestHostClock.continuous
+        let (base, continuous) = FieldTestHostClock.sample()
         let clock = reconnecting ? anchorTime + (continuous - anchorContinuous) * timeScale : time
         // Never fire a late signal or hold the clock to fit it in after a call.
         let earliest = reconnecting ? clock + 0.025 * timeScale : time

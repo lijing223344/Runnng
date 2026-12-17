@@ -89,8 +89,9 @@ final class MetronomePlayer: ObservableObject {
         let first = max(0, Int(ceil((FieldTestHostClock.continuous + 0.04 - anchor) / period)))
         let offset = recovering ? first : 0
         guard let loop = prepared ?? MetronomeLoop(settings, sample: sample, firstBeat: offset) else { return }
-        let delay = anchor + Double(offset) * period - FieldTestHostClock.continuous
-        let time = AVAudioTime(hostTime: FieldTestHostClock.ticks(after: delay))
+        let (host, position) = FieldTestHostClock.sample()
+        let delay = anchor + Double(offset) * period - position
+        let time = AVAudioTime(hostTime: FieldTestHostClock.ticks(after: delay, from: host))
         audio.player?.scheduleBuffer(loop.buffer, at: time, options: .loops)
     }
 
@@ -188,8 +189,8 @@ final class QuickIntervalPlayer: ObservableObject {
 
     private func queue(recovering: Bool) {
         guard let player = audio.player, !complete, !paused else { return }
-        let host = mach_absolute_time()
-        let position = anchorPosition + FieldTestHostClock.continuous - anchor
+        let (host, continuous) = FieldTestHostClock.sample()
+        let position = anchorPosition + (continuous - anchor)
         for event in schedule.signals.dropFirst(nextSignal) {
             let delay = event.time - position
             if recovering && delay < 0.025 { continue }
