@@ -120,7 +120,7 @@ final class QuickIntervalPlayer: ObservableObject {
     let audio = TrainingToolAudio()
     private let live = TrainingLiveActivityManager.shared
     private var timer: Timer?
-    private var anchor = 0.0
+    private(set) var anchor = 0.0
     private var anchorPosition = 0.0
     private var started = Date()
     private var saved = false

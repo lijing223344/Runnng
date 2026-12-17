@@ -515,6 +515,13 @@ final class FieldTestAudioAccuracyTests: XCTestCase {
         try await Task.sleep(for: .seconds(3.6))
         clock.audio.player?.removeTap(onBus: 0)
         clock.pause()
+        // Intervals alone also pass if a blocked startup missed the first
+        // count entirely and the recorder caught four subsequent tones.
+        let first = try XCTUnwrap(ticks.recorded.first)
+        let pair = FieldTestHostClock.sample()
+        let heard = pair.continuous + (Double(first) - Double(pair.base)) / FieldTestHostClock.ticksPerSecond
+        print("QUICK_FIRST delta_ms=\((heard - clock.anchor) * 1000)")
+        XCTAssertEqual(heard, clock.anchor, accuracy: 0.02)
         try check(ticks.recorded, count: 4, period: 1)
     }
 

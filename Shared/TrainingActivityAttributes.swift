@@ -12,7 +12,7 @@ import ActivityKit
 /// callbacks, without main-actor-isolated-conformance warnings.
 nonisolated public struct TrainingActivityAttributes: ActivityAttributes, Sendable {
 
-    public struct ContentState: Codable, Hashable {
+    public struct ContentState: Codable, Hashable, Sendable {
         /// Discipline name, e.g. "节奏跑" / "Interval".
         public var kindLabel: String
         /// Plan name shown in the header.

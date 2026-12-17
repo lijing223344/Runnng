@@ -26,14 +26,12 @@ final class TrainingLiveActivityManager {
 
     static let shared = TrainingLiveActivityManager()
 
-    private var activity: Activity<TrainingActivityAttributes>?
-    private var activityTrainingID: String?
+    private let cards = TrainingCards()
     private var audioObserver: AnyCancellable?
     private var lostAudio = false
     private var lastState: TrainingActivityAttributes.ContentState?
     private var pendingUpdate: Task<Void, Never>?
     private var willTerminateObserver: NSObjectProtocol?
-    private let log = Logger(subsystem: "SCTN.Running", category: "LiveActivity")
 
     private init() {
         registerLifecycleObservers()
@@ -42,8 +40,7 @@ final class TrainingLiveActivityManager {
             self.lostAudio = lost
             if let state = self.lastState { self.update(state) }
         }
-        let leftovers = Activity<TrainingActivityAttributes>.activities
-        Task { await sweepOrphanedActivities(leftovers) }
+        enqueue { await $0.sweep() }
     }
 
     deinit {
@@ -67,38 +64,17 @@ final class TrainingLiveActivityManager {
 
     func begin(trainingID: String, state raw: TrainingActivityAttributes.ContentState) {
         let state = decorate(raw)
-        guard isEnabled else {
-            log.notice("Live Activities disabled by system settings")
-            return
-        }
-        if let activity, activityTrainingID == trainingID,
-           activity.activityState == .active || activity.activityState == .stale {
-            update(state)
-            return
-        }
-        // A different session is starting: close any stale card first so two
-        // activities for different sessions can never coexist. The registry
-        // pass also retires untracked leftovers the in-memory reference no
-        // longer knows about — a 90 s grace card from the previous session,
-        // or an orphan left by a crashed process.
-        let replacedID = activity?.id
-        end()
-        let leftovers = Activity<TrainingActivityAttributes>.activities.filter { $0.id != replacedID }
-        Task {
-            for other in leftovers {
-                await other.end(nil, dismissalPolicy: .immediate)
-            }
-        }
+        lastState = state
+        enqueue { await $0.begin(trainingID: trainingID, state: state) }
+    }
 
-        do {
-            let attributes = TrainingActivityAttributes(trainingID: trainingID)
-            let content = ActivityContent(state: state, staleDate: staleDate(for: state))
-            activity = try Activity.request(attributes: attributes, content: content, pushType: nil)
-            activityTrainingID = trainingID
-            log.notice("started \(trainingID, privacy: .public)")
-            lastState = state
-        } catch {
-            log.error("request failed: \(error.localizedDescription, privacy: .public)")
+    // Actor isolation alone does not guarantee ordering across suspension
+    // points. A stop or a new session must follow an in-flight request.
+    private func enqueue(_ operation: @escaping @Sendable (TrainingCards) async -> Void) {
+        let previous = pendingUpdate
+        pendingUpdate = Task.detached(priority: .userInitiated) { [cards] in
+            await previous?.value
+            await operation(cards)
         }
     }
 
@@ -108,38 +84,19 @@ final class TrainingLiveActivityManager {
     /// itself is rendered by `Text(timerInterval:)` inside the widget, which
     /// means a quiet second never touches the island and it cannot wobble.
     func update(_ raw: TrainingActivityAttributes.ContentState) {
-        guard let activity else { return }
+        guard lastState != nil else { return }
         let state = decorate(raw)
         guard state.needsUpdate(after: lastState) else { return }
         lastState = state
-        let previous = pendingUpdate
-        let content = ActivityContent(state: state, staleDate: staleDate(for: state))
-        pendingUpdate = Task {
-            await previous?.value
-            await activity.update(content)
-        }
+        enqueue { await $0.update(state) }
     }
 
     func end(final state: TrainingActivityAttributes.ContentState? = nil,
              keepVisibleFor seconds: TimeInterval = 0) {
-        guard let activity else { return }
-        let current = activity
-        self.activity = nil
-        activityTrainingID = nil
+        guard lastState != nil else { return }
         lastState = nil
-        let previous = pendingUpdate
-        pendingUpdate = nil
-        let dismissal: ActivityUIDismissalPolicy = seconds > 0
-            ? .after(Date().addingTimeInterval(seconds))
-            : .immediate
-        Task {
-            await previous?.value
-            if let state {
-                await current.end(ActivityContent(state: state, staleDate: staleDate(for: state)), dismissalPolicy: dismissal)
-            } else {
-                await current.end(nil, dismissalPolicy: dismissal)
-            }
-        }
+        let until = seconds > 0 ? Date().addingTimeInterval(seconds) : nil
+        enqueue { await $0.end(final: state, until: until) }
     }
 
     /// Ends every tracked activity immediately, with no grace card. Used when
@@ -149,13 +106,6 @@ final class TrainingLiveActivityManager {
     func endAllImmediately() {
         end()
     }
-
-    private func staleDate(for state: TrainingActivityAttributes.ContentState) -> Date? {
-        guard !state.isPaused, !state.isComplete else { return nil }
-        return state.endDate
-    }
-
-    // MARK: - Lifecycle observers & orphan sweep
 
     private func registerLifecycleObservers() {
         let center = NotificationCenter.default
@@ -168,20 +118,55 @@ final class TrainingLiveActivityManager {
             MainActor.assumeIsolated { self.endAllImmediately() }
         }
     }
+}
 
-    /// On launch, close any activity that survived a previous process death
-    /// (swipe-to-kill, crash, jetsam). The in-memory `activity` reference is
-    /// gone after a relaunch, so we enumerate the system registry directly.
-    private func sweepOrphanedActivities(_ activities: [Activity<TrainingActivityAttributes>]) async {
-        guard !activities.isEmpty else { return }
-        log.notice("sweeping \(activities.count, privacy: .public) orphaned activity(ies)")
-        for activity in activities {
+/// ActivityKit's synchronous registration can stall for longer than the first
+/// countdown. Keep its entire lifecycle off the training UI's main actor.
+private actor TrainingCards {
+    typealias State = TrainingActivityAttributes.ContentState
+    private var current: Activity<TrainingActivityAttributes>?
+    private let log = Logger(subsystem: "SCTN.Running", category: "LiveActivity")
+
+    private func content(_ state: State) -> ActivityContent<State> {
+        ActivityContent(state: state, staleDate: state.isPaused || state.isComplete ? nil : state.endDate)
+    }
+
+    func begin(trainingID: String, state: State) async {
+        if let current, current.attributes.trainingID == trainingID,
+           current.activityState == .active || current.activityState == .stale {
+            await update(state)
+            return
+        }
+        await end(final: nil, until: nil)
+        await sweep()
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        do {
+            let attributes = TrainingActivityAttributes(trainingID: trainingID)
+            current = try Activity.request(attributes: attributes, content: content(state), pushType: nil)
+            log.notice("started \(trainingID, privacy: .public)")
+        } catch {
+            log.error("request failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    func update(_ state: State) async {
+        await current?.update(content(state))
+    }
+
+    func end(final state: State?, until: Date?) async {
+        guard let activity = current else { return }
+        current = nil
+        let dismissal = until.map { ActivityUIDismissalPolicy.after($0) } ?? .immediate
+        await activity.end(state.map(content), dismissalPolicy: dismissal)
+    }
+
+    // Retire cards left by a process death or a previous session's grace period.
+    func sweep() async {
+        for activity in Activity<TrainingActivityAttributes>.activities {
             switch activity.activityState {
             case .active, .stale, .pending:
                 await activity.end(nil, dismissalPolicy: .immediate)
-            case .ended, .dismissed:
-                break
-            @unknown default:
+            default:
                 break
             }
         }

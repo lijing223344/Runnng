@@ -1,3 +1,4 @@
+import ActivityKit
 import XCTest
 @testable import Running
 
@@ -95,6 +96,56 @@ final class TrainingSessionClockTests: XCTestCase {
             let paused = clock.preparationActivity(kind: "", title: "", accentHex: "", paused: true)
             XCTAssertEqual(paused.remainingText, expected)
         }
+    }
+
+    @MainActor
+    func testLiveActivityRequestDoesNotHoldTheTrainingClock() {
+        let manager = TrainingLiveActivityManager.shared
+        let clock = TrainingSessionClock(countdown: 3, at: .now)
+        let state = clock.preparationActivity(kind: "Interval", title: "Track", accentHex: "123456", paused: false)
+        let start = FieldTestHostClock.now
+        manager.begin(trainingID: UUID(), state: state)
+        let cost = FieldTestHostClock.now - start
+        manager.end()
+        print("LIVE_BEGIN ms=\(cost * 1000)")
+        XCTAssertLessThan(cost, 0.1, "Live Activity creation blocks the training UI")
+    }
+
+    @MainActor
+    func testReplacingAndPausingWhileActivityStartsKeepsOnlyTheLastCard() async throws {
+        let manager = TrainingLiveActivityManager.shared
+        try XCTSkipUnless(manager.isEnabled, "Live Activities disabled on this device")
+        let clock = TrainingSessionClock(countdown: 60, at: .now)
+        let first = UUID().uuidString
+        let second = UUID().uuidString
+        let running = clock.preparationActivity(kind: "Run", title: "Track", accentHex: "123456", paused: false)
+        let paused = clock.preparationActivity(kind: "Run", title: "Track", accentHex: "123456", paused: true)
+        let cards = {
+            Activity<TrainingActivityAttributes>.activities.filter {
+                $0.attributes.trainingID == first || $0.attributes.trainingID == second
+            }
+        }
+        func check(_ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !condition() && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            XCTAssertTrue(condition())
+        }
+        defer { manager.end() }
+        manager.begin(trainingID: first, state: running)
+        manager.end()
+        manager.begin(trainingID: second, state: running)
+        manager.update(paused)
+        try await check {
+            let active = cards()
+            return active.count == 1 && active.first?.attributes.trainingID == second
+                && active.first?.content.state.isPaused == true
+        }
+        manager.update(running)
+        try await check { cards().first?.content.state.isPaused == false }
+        manager.end()
+        try await check { cards().isEmpty }
     }
 
     func testTickingSecondsDoNotRepublishAnUnchangedActivity() {
