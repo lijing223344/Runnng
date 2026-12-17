@@ -640,13 +640,21 @@ final class RunningUITests: XCTestCase {
         save.tap()
         let name = app.textFields["mini_hurdle_athlete_name_textfield"]
         replaceText(in: name, with: "Track A")
-        app.buttons["mini_hurdle_athlete_editor_save"].tap()
+        // Typing can finish before the sheet has enabled Save. The controls
+        // underneath it already exist in the accessibility tree.
+        let editorSave = app.buttons["mini_hurdle_athlete_editor_save"]
+        XCTAssertTrue(waitUntil(timeout: 5) {
+            name.value as? String == "Track A" && editorSave.isEnabled && editorSave.isHittable
+        })
+        editorSave.tap()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["mini_hurdle_athlete_manage_button"].waitForExistence(timeout: 5))
 
         scrollToTop(scroll)
         let increase = app.buttons["mini_hurdle_gt_step_up"]
-        XCTAssertTrue(increase.waitForExistence(timeout: 3))
+        XCTAssertTrue(waitUntil(timeout: 3) { increase.exists && increase.isHittable })
         increase.tap()
-        XCTAssertEqual(gt.value as? String, "0.8775")
+        XCTAssertTrue(waitUntil(timeout: 3) { gt.value as? String == "0.8775" })
         app.buttons["Temporary"].tap()
         XCTAssertEqual(gt.value as? String, "0.8675")
 
@@ -1388,8 +1396,7 @@ final class RunningUITests: XCTestCase {
                     .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.44)))
             }
             XCTAssertTrue(count.exists && count.isHittable)
-            XCTAssertGreaterThanOrEqual(count.frame.height, 44)
-            XCTAssertGreaterThanOrEqual(count.frame.width, 44)
+            assertMinimumTapTarget(count)
             captureReferenceScreenshot(name: key + "-sets")
             for _ in 0..<6 {
                 if menu.isHittable && menu.frame.maxY < app.frame.maxY - 105 { break }
