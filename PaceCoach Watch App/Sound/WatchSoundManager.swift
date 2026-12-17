@@ -1,414 +1,216 @@
 import AVFoundation
 import Combine
 import OSLog
-import WatchKit
 
-/// Lightweight sound manager for watchOS.
-/// Prefers the same bundled whistle samples as iPhone, with synthesis as fallback.
-///
-/// Audio-session lifecycle mirrors the iPhone `SoundManager`: watchOS stops an
-/// `AVAudioEngine` whenever the system interrupts audio (alarm, call, Siri,
-/// AirPods route change) or resets media services. Without re-activating the
-/// session the engine can never be restarted, which leaves the training UI
-/// ticking while every cue is silently dropped.
-class WatchSoundManager: ObservableObject {
+/// Training time and haptics remain on the main thread even when the audio
+/// service takes a long time to activate or the output route disappears.
+@MainActor
+final class WatchSoundManager: ObservableObject {
     static let shared = WatchSoundManager()
-
-    // `var` rather than `let`: after a media-services reset every AVAudio
-    // object tied to the old stack is invalid and has to be replaced.
-    private var engine = AVAudioEngine()
-    private var mixer = AVAudioMixerNode()
-    private let volumeKey = "watch_sound_volume"
-    private let sampleRate: Double = 44_100
-    private var cache: [String: AVAudioPCMBuffer] = [:]
-    private let audioFormat: AVAudioFormat?
-    private var volume: Float
-
-    /// The iPhone console runs eight nodes so a 1.35 s whistle is never cut off
-    /// by the next cue landing on the same node.
-    private let poolSize = 8
-    private var playerPool: [AVAudioPlayerNode] = []
-    private var nextPlayerIndex = 0
-    private var isPrepared = false
-    private var isAudioAvailable = true
-
-    private var observer: AnyCancellable?
     @Published private(set) var audioInterrupted = false
+    private var observer: AnyCancellable?
+    private var training = false
     private var servicesLost = false
-    private var retry: DispatchWorkItem?
-    private let keepAliveSampleAmplitude: Float = 0.00008
-    private var keepAlivePlayer: AVAudioPlayerNode?
-    private var keepAliveBuffer: AVAudioPCMBuffer?
-    private var runtimeSupportRefCount = 0
+    private var volume = loadStoredVolume()
     private var lastScheduledAt: TimeInterval = 0
     private var lastScheduledKey = ""
+    private lazy var output = WatchCueOutput { [weak self] unavailable in
+        guard let self, !self.servicesLost else { return }
+        if self.audioInterrupted != unavailable { self.audioInterrupted = unavailable }
+    }
 
-    // Drive/loudness constants (same as iPhone)
+    private init() {
+        observer = TrainingAudioSession.events.sink { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .lost, .servicesLost:
+                if case .servicesLost = event { servicesLost = true }
+                output.invalidate()
+                audioInterrupted = true
+            case .ended, .route, .reset:
+                if case .reset = event { servicesLost = false }
+                guard !servicesLost else { return }
+                output.invalidate()
+                if training { output.activate() }
+            }
+        }
+    }
+
+    func beginTrainingRuntimeSupport() {
+        training = true
+        lastScheduledKey = ""
+        if !servicesLost { output.activate() }
+    }
+
+    func endTrainingRuntimeSupport() {
+        training = false
+        output.endTraining()
+    }
+
+    func recoverIfNeeded() {
+        if training && audioInterrupted && !servicesLost { output.activate() }
+    }
+
+    func playCountdown() {
+        schedule("countdown_normal")
+    }
+
+    func playPreWarning(secondsLeft: Int) {
+        schedule((1...3).contains(secondsLeft) ? "warn_\(secondsLeft)" : "countdown_normal")
+    }
+
+    func playSound(_ type: SoundType) {
+        schedule(type.rawValue)
+    }
+
+    func setVolume(_ newVolume: Float) {
+        volume = max(0, min(1, newVolume))
+        UserDefaults.standard.set(volume, forKey: "watch_sound_volume")
+    }
+
+    private func schedule(_ key: String) {
+        guard !servicesLost, volume > 0 else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if key == lastScheduledKey, now - lastScheduledAt < 0.05 { return }
+        lastScheduledKey = key
+        lastScheduledAt = now
+        output.play(key, volume: volume, training: training, requestedAt: now)
+    }
+
+    private static func loadStoredVolume() -> Float {
+        // UserDefaults hands back an NSNumber. Reading it as a Double keeps the
+        // value intact no matter whether it was written as a Float here or as a
+        // Double by a sync payload.
+        guard UserDefaults.standard.object(forKey: "watch_sound_volume") != nil else { return 1.0 }
+        let raw = UserDefaults.standard.double(forKey: "watch_sound_volume")
+        return max(0, min(1, Float(raw)))
+    }
+}
+
+/// Private mutable state, players and audio session operations are confined to
+/// this queue. No background loop: the workout session owns runtime.
+nonisolated private final class WatchCueOutput: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.pacecoach.watch.cues", qos: .userInitiated)
+    private let logger = Logger(subsystem: "com.pacecoach.watch", category: "sound")
+    private let report: @MainActor @Sendable (Bool) -> Void
+    private let sampleRate: Double = 44_100
+    private var audioFormat: AVAudioFormat?
     private let globalLoudnessDrive: Float = 1.20
     private let whistleExtraDrive: Float = 2.10
     private let whistleSelectableDriveBoost: Float = 1.45
     private let whistleSequenceDriveBoost: Float = 1.40
+    private var players: [String: AVAudioPlayer] = [:]
+    private var active = false
 
-    private init() {
-        volume = Self.loadStoredVolume()
-        audioFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)
-        if audioFormat == nil {
-            isAudioAvailable = false
+    init(report: @escaping @MainActor @Sendable (Bool) -> Void) {
+        self.report = report
+    }
+
+    func invalidate() {
+        queue.async { [self] in
+            active = false
+            players.removeAll()
         }
     }
 
-    // MARK: - Setup (lazy)
-
-    private func ensurePrepared() {
-        guard !isPrepared, isAudioAvailable, audioFormat != nil else { return }
-        setupAudioSession()
-        setupEngine()
-        registerAudioSessionObservers()
-        prebakeAllSounds()
-        isPrepared = true
-    }
-
-    private func setupAudioSession() {
-        do {
-            try TrainingAudioSession.configure(training: runtimeSupportRefCount > 0)
-            audioInterrupted = false
-        } catch {
-            audioInterrupted = true
-            logError("WatchSoundManager: audio unavailable: \(error)")
-        }
-    }
-
-    private func setupEngine() {
-        guard let audioFormat else { return }
-        engine.attach(mixer)
-        engine.connect(mixer, to: engine.mainMixerNode, format: audioFormat)
-        engine.mainMixerNode.outputVolume = 1.0
-        mixer.outputVolume = volume
-        // Attach every node before the first start so the graph is never
-        // reconfigured underneath a running engine.
-        for _ in 0..<poolSize {
-            let player = AVAudioPlayerNode()
-            engine.attach(player)
-            engine.connect(player, to: mixer, format: audioFormat)
-            playerPool.append(player)
-        }
-        guard !audioInterrupted else { return }
-        do { try engine.start() } catch {
-            logError("WatchSoundManager: initial engine start failed: \(error)")
-        }
-    }
-
-    private func registerAudioSessionObservers() {
-        guard observer == nil else { return }
-        observer = TrainingAudioSession.events.sink { [weak self] event in
-            guard let self else { return }
-            switch event {
-            case .lost:
-                self.audioInterrupted = true
-                if !self.servicesLost { self.resetPlayerPool() }
-                self.retryLater()
-            case .servicesLost:
-                self.servicesLost = true
-                self.audioInterrupted = true
-            case .ended, .route:
-                if !self.servicesLost {
-                    self.resetPlayerPool()
-                    self.audioInterrupted = true
-                    self.recoverIfNeeded()
-                }
-            case .reset:
-                self.servicesLost = false
-                self.rebuildAfterMediaServicesReset()
-            }
-        }
-    }
-
-    private func retryLater() {
-        retry?.cancel()
-        guard runtimeSupportRefCount > 0 else { return }
-        let work = DispatchWorkItem { [weak self] in
-            guard WKApplication.shared().applicationState == .active else { return }
-            self?.recoverIfNeeded()
-        }
-        retry = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
-    }
-
-    func recoverIfNeeded() {
-        guard isAudioAvailable, runtimeSupportRefCount > 0, !servicesLost,
-              audioInterrupted || !engine.isRunning else { return }
-        setupAudioSession()
-        guard !audioInterrupted else { retryLater(); return }
-        ensureEngineRunning()
-        audioInterrupted = !engine.isRunning
-        if audioInterrupted { retryLater() } else { startKeepAlivePlayback() }
-    }
-
-    /// Media services were reset: every AVAudio object is invalid, so the whole
-    /// graph has to be rebuilt rather than merely restarted.
-    ///
-    /// The stale objects must not be touched again — calling `stop()`/`reset()`
-    /// on them, or re-attaching the old mixer to a reset engine, raises an
-    /// Objective-C exception that Swift cannot catch. Drop the references and
-    /// build a brand new graph instead.
-    private func rebuildAfterMediaServicesReset() {
-        guard isAudioAvailable, audioFormat != nil else { return }
-        setupAudioSession()
-        playerPool.removeAll()
-        keepAlivePlayer = nil
-        keepAliveBuffer = nil
-        cache.removeAll()
-        engine = AVAudioEngine()
-        mixer = AVAudioMixerNode()
-        setupEngine()
-        prebakeAllSounds()
-        if runtimeSupportRefCount > 0 {
-            startKeepAlivePlayback()
-        }
-    }
-
-    /// Stop every pooled node so stale buffers scheduled before an interruption
-    /// cannot fire against a restarted engine.
-    private func resetPlayerPool() {
-        for player in playerPool {
-            player.stop()
-        }
-        keepAlivePlayer?.stop()
-    }
-
-    private func ensureEngineRunning() {
-        guard isAudioAvailable, !audioInterrupted else { return }
-        guard !engine.isRunning else { return }
-        do {
-            try engine.start()
-        } catch {
-            // Retry once in case the session needs to be reactivated.
-            logError("WatchSoundManager: engine start failed, reactivating session: \(error)")
-            setupAudioSession()
+    func activate() {
+        queue.async { [self] in
             do {
-                try engine.start()
+                try TrainingAudioSession.configure(training: true)
+                setActive(true)
             } catch {
-                logError("WatchSoundManager: engine start retry failed: \(error)")
+                logger.error("Audio session failed: \(error.localizedDescription, privacy: .public)")
+                setActive(false)
             }
         }
     }
 
-    // MARK: - Pre-bake
-
-    private func prebakeAllSounds() {
-        let fallbackCountdownLast = makeWhistle(
-            baseFreq: 3050, dur: 1.20, atk: 0.002, rel: 0.24,
-            fmDepth: 520, fmRate: 26)
-        let fallbackWhistleStandard = makeWhistle(
-            baseFreq: 3050, dur: 1.10, atk: 0.002, rel: 0.24,
-            fmDepth: 520, fmRate: 26,
-            driveMultiplier: whistleSelectableDriveBoost)
-        let fallbackWhistleShort = makeWhistle(
-            baseFreq: 3050, dur: 1.35, atk: 0.0025, rel: 0.28,
-            fmDepth: 520, fmRate: 26,
-            driveMultiplier: whistleSelectableDriveBoost)
-        let fallbackWhistleDouble = makeWhistleSequence(
-            blasts: 2, blastDur: 0.48, gap: 0.14,
-            baseFreq: 3050, fmDepth: 500, fmRate: 27,
-            driveMultiplier: whistleSequenceDriveBoost)
-        let fallbackWhistleTriple = makeWhistleSequence(
-            blasts: 3, blastDur: 0.33, gap: 0.11,
-            baseFreq: 3050, fmDepth: 500, fmRate: 27,
-            driveMultiplier: whistleSequenceDriveBoost)
-
-        // Countdown
-        cache["countdown_normal"] = makeBeep(freq: 880, dur: 0.15, atk: 0.003, rel: 0.06)
-        cache["countdown_last"] = loadWhistleSample(
-            candidates: ["countdown_last", "whistle_standard", "whistle_long_airy"],
-            target: 1.0
-        ) ?? fallbackCountdownLast
-
-        // Pre-warning ticks
-        cache["warn_3"] = makeBeep(freq: 660, dur: 0.12, atk: 0.003, rel: 0.05)
-        cache["warn_2"] = makeBeep(freq: 880, dur: 0.12, atk: 0.003, rel: 0.05)
-        cache["warn_1"] = makeBeep(freq: 1046.5, dur: 0.15, atk: 0.003, rel: 0.06)
-
-        // Standard whistle
-        let standardWhistle = loadWhistleSample(
-            candidates: ["whistle_standard", "whistle_long_airy"],
-            target: 1.0,
-            driveMultiplier: whistleSelectableDriveBoost
-        ) ?? fallbackWhistleStandard
-
-        // Selectable sound types
-        cache[SoundType.whistleStandard.rawValue] = standardWhistle
-
-        cache[SoundType.whistleShort.rawValue] = loadWhistleSample(
-            candidates: ["whistle_short", "whistle_standard", "whistle_long_airy"],
-            target: 0.98,
-            driveMultiplier: whistleSelectableDriveBoost
-        ) ?? fallbackWhistleShort
-
-        cache[SoundType.whistleQixinlu.rawValue] = loadWhistleSample(
-            candidates: ["whistle_qixinlu"],
-            target: 1.0,
-            driveMultiplier: whistleSelectableDriveBoost
-        ) ?? standardWhistle
-
-        cache[SoundType.whistleDouble.rawValue] = makeSampleSequence(
-            sampleCandidates: ["whistle_segment_short", "whistle_short", "whistle_medium_bright"],
-            blasts: 2,
-            gap: 0.14,
-            target: 0.98,
-            driveMultiplier: whistleSequenceDriveBoost
-        ) ?? fallbackWhistleDouble
-
-        cache[SoundType.whistleTriple.rawValue] = makeSampleSequence(
-            sampleCandidates: ["whistle_segment_short", "whistle_short", "whistle_medium_bright"],
-            blasts: 3,
-            gap: 0.11,
-            target: 0.98,
-            driveMultiplier: whistleSequenceDriveBoost
-        ) ?? fallbackWhistleTriple
-
-        cache[SoundType.airHorn.rawValue] = makeAirHorn()
-        cache[SoundType.buzzer.rawValue] = makeBuzzer()
-
-        guard let audioFormat else { return }
-        for type in SoundType.synthesizedCases {
-            cache[type.rawValue] = TrainingCueSynthesis.render(type, format: audioFormat)
+    func endTraining() {
+        queue.async { [self] in
+            // Retain the final cue until it finishes.
+            active = false
+            TrainingAudioSession.endTraining()
         }
     }
 
-    // MARK: - Public API
+    private func setActive(_ value: Bool) {
+        active = value
+        DispatchQueue.main.async { [report] in report(!value) }
+    }
 
-    func playCountdown(_ count: Int, whistleOnLast: Bool = false) {
-        if whistleOnLast && count == 1 {
-            scheduleBuffer("countdown_last")
-        } else {
-            scheduleBuffer("countdown_normal")
+    func play(_ key: String, volume: Float, training: Bool, requestedAt: TimeInterval) {
+        queue.async { [self] in
+            do {
+                if !active { try TrainingAudioSession.configure(training: training) }
+                let player: AVAudioPlayer
+                if let cached = players[key] {
+                    player = cached
+                    player.currentTime = 0
+                } else {
+                    guard let buffer = render(key), let data = TrainingCueSynthesis.waveData(buffer) else {
+                        logger.error("No audio for \(key, privacy: .public)")
+                        setActive(false)
+                        return
+                    }
+                    player = try AVAudioPlayer(data: data)
+                    if players.count >= 10, let old = players.first(where: { !$0.value.isPlaying }) {
+                        players[old.key] = nil
+                    }
+                    players[key] = player
+                }
+                player.volume = volume
+                // A manual test has no following beat and may need a cold audio start.
+                guard !training || ProcessInfo.processInfo.systemUptime - requestedAt < 0.5 else {
+                    logger.notice("Dropped stale cue \(key, privacy: .public)")
+                    return
+                }
+                guard player.play() else {
+                    players[key] = nil
+                    logger.error("Player rejected \(key, privacy: .public)")
+                    setActive(false)
+                    return
+                }
+                if !active { setActive(true) }
+                logger.info("Playing \(key, privacy: .public) volume=\(volume) training=\(training)")
+            } catch {
+                logger.error("Cue failed: \(error.localizedDescription, privacy: .public)")
+                setActive(false)
+            }
         }
     }
 
-    func playPreWarning(secondsLeft: Int) {
-        scheduleBuffer((1...3).contains(secondsLeft) ? "warn_\(secondsLeft)" : "countdown_normal")
-    }
-
-    func playSound(_ type: SoundType) {
-        scheduleBuffer(type.rawValue)
-    }
-
-    func setVolume(_ newVolume: Float) {
-        let clamped = max(0, min(1, newVolume))
-        volume = clamped
-        UserDefaults.standard.set(clamped, forKey: volumeKey)
-        if isPrepared, !servicesLost {
-            mixer.outputVolume = clamped
+    private func render(_ key: String) -> AVAudioPCMBuffer? {
+        if audioFormat == nil { audioFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1) }
+        switch key {
+        case "countdown_normal": return makeBeep(freq: 880, dur: 0.15, atk: 0.003, rel: 0.06)
+        case "warn_3": return makeBeep(freq: 660, dur: 0.12, atk: 0.003, rel: 0.05)
+        case "warn_2": return makeBeep(freq: 880, dur: 0.12, atk: 0.003, rel: 0.05)
+        case "warn_1": return makeBeep(freq: 1046.5, dur: 0.15, atk: 0.003, rel: 0.06)
+        default: break
         }
-    }
-
-    // MARK: - Training Runtime Support
-
-    /// Keep the engine ready between widely spaced cues during a workout.
-    func beginTrainingRuntimeSupport() {
-        runtimeSupportRefCount += 1
-        guard isAudioAvailable, !servicesLost else { return }
-        if isPrepared { setupAudioSession() } else { ensurePrepared() }
-        ensureEngineRunning()
-        startKeepAlivePlayback()
-    }
-
-    func endTrainingRuntimeSupport() {
-        runtimeSupportRefCount = max(0, runtimeSupportRefCount - 1)
-        guard runtimeSupportRefCount == 0 else { return }
-        retry?.cancel()
-        retry = nil
-        if !servicesLost { stopKeepAlivePlayback() }
-        TrainingAudioSession.endTraining()
-        Logger(subsystem: "com.pacecoach.watch", category: "sound").debug("Workout audio support ended")
-    }
-
-    private func makeKeepAlivePlayerIfNeeded() {
-        guard keepAlivePlayer == nil, let audioFormat else { return }
-        let player = AVAudioPlayerNode()
-        engine.attach(player)
-        engine.connect(player, to: mixer, format: audioFormat)
-        keepAlivePlayer = player
-    }
-
-    private func makeKeepAliveBufferIfNeeded() {
-        guard keepAliveBuffer == nil, let audioFormat else { return }
-        let frameCount = AVAudioFrameCount(sampleRate)
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: audioFormat, frameCapacity: frameCount),
-              let data = buffer.floatChannelData?[0] else { return }
-        buffer.frameLength = frameCount
-        for i in 0..<Int(frameCount) {
-            data[i] = (i % 2 == 0) ? keepAliveSampleAmplitude : -keepAliveSampleAmplitude
+        guard let type = SoundType(rawValue: key), let audioFormat else { return nil }
+        switch type {
+        case .whistleQixinlu:
+            return loadWhistleSample(candidates: ["whistle_qixinlu"], target: 1, driveMultiplier: whistleSelectableDriveBoost)
+                ?? render(SoundType.whistleStandard.rawValue)
+        case .whistleStandard, .whistleShort:
+            let short = type == .whistleShort
+            let names = (short ? ["whistle_short"] : []) + ["whistle_standard", "whistle_long_airy"]
+            return loadWhistleSample(candidates: names, target: short ? 0.98 : 1, driveMultiplier: whistleSelectableDriveBoost)
+                ?? makeWhistle(baseFreq: 3050, dur: short ? 1.35 : 1.1, atk: short ? 0.0025 : 0.002,
+                               rel: short ? 0.28 : 0.24, fmDepth: 520, fmRate: 26, driveMultiplier: whistleSelectableDriveBoost)
+        case .whistleDouble, .whistleTriple:
+            let double = type == .whistleDouble
+            let gap = double ? 0.14 : 0.11
+            let names = ["whistle_segment_short", "whistle_short", "whistle_medium_bright"]
+            return makeSampleSequence(sampleCandidates: names, blasts: double ? 2 : 3, gap: gap,
+                                      target: 0.98, driveMultiplier: whistleSequenceDriveBoost)
+                ?? makeWhistleSequence(blasts: double ? 2 : 3, blastDur: double ? 0.48 : 0.33, gap: gap,
+                                       baseFreq: 3050, fmDepth: 500, fmRate: 27, driveMultiplier: whistleSequenceDriveBoost)
+        case .airHorn: return makeAirHorn()
+        case .buzzer: return makeBuzzer()
+        default: return TrainingCueSynthesis.render(type, format: audioFormat)
         }
-        keepAliveBuffer = buffer
-    }
-
-    private func startKeepAlivePlayback() {
-        guard !servicesLost else { return }
-        ensureEngineRunning()
-        guard !audioInterrupted, engine.isRunning else { audioInterrupted = true; retryLater(); return }
-        makeKeepAlivePlayerIfNeeded()
-        makeKeepAliveBufferIfNeeded()
-        guard let player = keepAlivePlayer, let buffer = keepAliveBuffer else { return }
-        guard !player.isPlaying else { return }
-        player.scheduleBuffer(buffer, at: nil, options: .loops, completionHandler: nil)
-        player.play()
-    }
-
-    private func stopKeepAlivePlayback() {
-        keepAlivePlayer?.stop()
-    }
-
-    // MARK: - Schedule
-
-    private func scheduleBuffer(_ key: String) {
-        guard isAudioAvailable else { return }
-        ensurePrepared()
-        guard !playerPool.isEmpty, !audioInterrupted else { return }
-
-        // Do not re-activate the session on every cue — setCategory/setActive on
-        // the main thread is a documented hang risk, and the keep-alive stream
-        // already holds the session up for the whole workout. `ensureEngineRunning`
-        // re-activates only when the engine actually has to be restarted.
-        ensureEngineRunning()
-        guard engine.isRunning else {
-            logError("WatchSoundManager: engine not running, dropped cue \(key)")
-            return
-        }
-
-        // A running engine whose keep-alive stream has died means the session
-        // was recycled underneath us: cues would still be scheduled but come
-        // out silent. Checking `isPlaying` costs nothing and avoids touching
-        // the session API on every cue.
-        if runtimeSupportRefCount > 0, keepAlivePlayer?.isPlaying != true {
-            logError("WatchSoundManager: keep-alive died, restarting before cue \(key)")
-            startKeepAlivePlayback()
-        }
-
-        guard let buffer = cache[key] ?? cache["countdown_normal"] else {
-            logError("WatchSoundManager: no buffer for cue \(key)")
-            return
-        }
-
-        // The same cue twice within a few milliseconds is a duplicate timer
-        // tick, not a second event — playing both stacks two copies of the
-        // same whistle on top of each other.
-        let now = ProcessInfo.processInfo.systemUptime
-        if key == lastScheduledKey, now - lastScheduledAt < 0.05 { return }
-
-        let player = playerPool[nextPlayerIndex % poolSize]
-        nextPlayerIndex += 1
-        player.stop()
-        player.scheduleBuffer(buffer, at: nil, options: .interrupts, completionHandler: nil)
-        player.play()
-        lastScheduledAt = now
-        lastScheduledKey = key
-        Logger(subsystem: "com.pacecoach.watch", category: "sound").debug("Scheduled \(key, privacy: .public)")
-    }
-
-    private func logError(_ message: String) {
-        let logger = Logger(subsystem: "com.pacecoach.watch", category: "sound")
-        logger.error("\(message, privacy: .public)")
     }
 
     // MARK: - Sample loading
@@ -831,14 +633,5 @@ class WatchSoundManager: ObservableObject {
         guard postPeak > 0 else { return }
         let postScale = target / postPeak
         for i in 0..<frames { data[i] *= postScale }
-    }
-
-    private static func loadStoredVolume() -> Float {
-        // UserDefaults hands back an NSNumber. Reading it as a Double keeps the
-        // value intact no matter whether it was written as a Float here or as a
-        // Double by a sync payload.
-        guard UserDefaults.standard.object(forKey: "watch_sound_volume") != nil else { return 1.0 }
-        let raw = UserDefaults.standard.double(forKey: "watch_sound_volume")
-        return max(0, min(1, Float(raw)))
     }
 }

@@ -118,3 +118,68 @@ final class WatchTrainingTimelineTests: XCTestCase {
         XCTAssertEqual(clock.reading(at: 98).phase, .complete)
     }
 }
+
+extension WatchTrainingTimelineTests {
+    func testTransferredQuickIntervalKeepsZeroPreparationAndSetBreaks() throws {
+        let timer = QuickInterval(work: 4, rest: 2, rounds: 2, sets: 2, setRest: 3, prepare: 0)
+        let saved = SavedPlan(trainingType: .intervalTraining, configData: try JSONEncoder().encode(timer.training))
+        let timeline = try XCTUnwrap(WatchTrainingTimeline.choices(for: saved).first)
+        XCTAssertEqual(timeline.countdown, 0)
+        XCTAssertEqual(Data(timeline.recordSnapshot(for: saved).utf8), saved.configData)
+        XCTAssertEqual(timeline.duration, 23)
+        XCTAssertEqual(timeline.reading(at: 10).phase, .setRest)
+        XCTAssertEqual(timeline.reading(at: 13).set, 2)
+        XCTAssertEqual(timeline.reading(at: 23).phase, .complete)
+    }
+}
+
+extension WatchTrainingTimelineTests {
+    func testEveryQuickPackMatchesPhoneFromPreparationToFinish() throws {
+        for pack in SoundType.sets {
+            let timer = QuickInterval(work: 4, rest: 5, rounds: 2, sets: 2, setRest: 2,
+                                      prepare: 6, pack: pack.title)
+            let phone = try XCTUnwrap(QuickIntervalSchedule(timer))
+            let plan = SavedPlan(trainingType: .intervalTraining, configData: try JSONEncoder().encode(timer.training))
+            let watch = try XCTUnwrap(WatchTrainingTimeline.choices(for: plan).first)
+            XCTAssertEqual(watch.previewCue, .start(pack.sounds[0]))
+            var previous: WatchTrainingTimeline.Reading?
+            var signals: [QuickIntervalSchedule.Signal] = []
+            for second in -timer.prepare...Int(watch.duration) {
+                let cue: WatchTrainingTimeline.Cue?
+                if second < 0 {
+                    cue = watch.preparationCue(-second)
+                } else {
+                    let state = watch.reading(at: Double(second))
+                    cue = watch.cue(from: previous, to: state)
+                    previous = state
+                }
+                guard let cue else { continue }
+                switch cue {
+                case .countdown(let sound?), .start(let sound), .rest(let sound), .finish(let sound):
+                    signals.append(.init(time: Double(second), sound: sound))
+                default:
+                    XCTFail("Unexpected cue for \(pack.title): \(cue)")
+                }
+            }
+            XCTAssertEqual(signals, phone.signals, pack.title)
+        }
+    }
+
+    func testRunningPlansKeepFirstBeepAndCustomSoundsAcrossSetBreaks() throws {
+        let group = IntervalGroup(runTime: 2, restTime: 4, repetitions: 2, countdownSeconds: 3,
+                                  setCount: 2, setRestTime: 5, startSound: .malletStart,
+                                  restSound: .glassRest, endSound: .roundFinish)
+        let timeline = try XCTUnwrap(WatchTrainingTimeline(interval: group, countdown: 5))
+        XCTAssertEqual(timeline.preparationCue(5), .countdown(nil))
+        XCTAssertNil(timeline.preparationCue(0))
+        XCTAssertEqual(timeline.previewCue, .start(.malletStart))
+        XCTAssertEqual(timeline.reading(at: 2).entry, .rest(.glassRest))
+        XCTAssertEqual(timeline.reading(at: 8).entry, .rest(.glassRest))
+        for s in 1...3 {
+            let time = 13 - Double(s)
+            XCTAssertEqual(timeline.cue(from: timeline.reading(at: time - 0.1), to: timeline.reading(at: time)), .warning(s))
+        }
+        XCTAssertEqual(timeline.reading(at: 13).entry, .start(.malletStart))
+        XCTAssertEqual(timeline.reading(at: 21).entry, .finish(.roundFinish))
+    }
+}

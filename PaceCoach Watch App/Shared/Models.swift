@@ -449,6 +449,7 @@ struct IntervalGroup: Codable, Identifiable {
 }
 
 struct IntervalTraining: Codable, Identifiable {
+    var isQuickTimer: Bool?
     var id: UUID; var userId: String; var name: String; var groups: [IntervalGroup]; var countdownSeconds: Int; var createdAt: Date; var updatedAt: Date
     init(id: UUID = UUID(), userId: String = "", name: String = "interval_training".localized, groups: [IntervalGroup] = [], countdownSeconds: Int = 3, createdAt: Date = Date(), updatedAt: Date = Date()) {
         self.id = id; self.userId = userId; self.name = name; self.groups = groups; self.countdownSeconds = countdownSeconds; self.createdAt = createdAt; self.updatedAt = updatedAt
@@ -497,7 +498,7 @@ struct UserSettings: Codable {
 
 // MARK: - Training Record
 
-struct SavedPlan: Codable, Identifiable {
+struct SavedPlan: Codable, Identifiable, Hashable {
     var id: UUID
     var name: String
     var trainingType: TrainingType

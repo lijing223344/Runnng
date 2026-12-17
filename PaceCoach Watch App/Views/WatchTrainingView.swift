@@ -1,4 +1,5 @@
 import SwiftUI
+import OSLog
 
 /// A single training screen for both disciplines. Only the timeline decides
 /// when to change phase and what to play, including when a tick arrives late.
@@ -20,7 +21,8 @@ struct WatchTrainingView: View {
     @State private var countdown = 0
     @State private var confirmStop = false
     @State private var finished = false
-    @State private var lastBeep: TimeInterval = 0
+    @State private var lastBeep: TimeInterval = -.infinity
+    private let logger = Logger(subsystem: "com.pacecoach.watch", category: "timer")
     private let haptic = WatchHapticManager.shared
     private var now: TimeInterval {
         let parts = Self.origin.duration(to: .now).components
@@ -69,6 +71,7 @@ struct WatchTrainingView: View {
         }
         .onAppear(perform: start)
         .onChange(of: scenePhase) { _, phase in
+            logger.info("Scene active=\(phase == .active)")
             if phase == .active { sound.recoverIfNeeded(); tick() }
         }
         .onDisappear { finish(completed: false) }
@@ -144,7 +147,7 @@ struct WatchTrainingView: View {
         timer = clock
         RunLoop.main.add(clock, forMode: .common)
         tick()
-        if !isLocal { WatchConnectivityManager.shared.notifyPlanUsed(planId: plan.id) }
+        logger.info("Timer started local=\(isLocal) countdown=\(timeline.countdown) duration=\(timeline.duration)")
     }
 
     private func tick() {
@@ -152,15 +155,19 @@ struct WatchTrainingView: View {
         let instant = now
         let elapsed = instant - anchor
         let wasSuspended = lastTick.map { instant - $0 > 0.8 } ?? false
+        if wasSuspended, let lastTick {
+            logger.notice("Tick gap seconds=\(instant - lastTick) elapsed=\(elapsed)")
+        }
         lastTick = instant
         if elapsed < 0 {
             let value = Int(ceil(-elapsed))
             guard countdown != value else { return }
             countdown = value
             // Skip a stale tick near the next whole second or the start cue.
-            if instant - lastBeep > 0.45, -elapsed - Double(value - 1) > 0.35 {
+            if let cue = timeline.preparationCue(value), instant - lastBeep > 0.45,
+               -elapsed - Double(value - 1) > 0.35 {
                 lastBeep = instant
-                haptic.countdown(value)
+                haptic.emit(cue)
             }
             return
         }
@@ -177,12 +184,14 @@ struct WatchTrainingView: View {
             self.held = nil
             lastTick = now
             sound.recoverIfNeeded()
+            logger.info("Resumed at \(now - anchor)")
             haptic.playResume()
             workout.paused(false)
         } else {
             tick()
             guard !finished else { return }
             held = now
+            logger.info("Paused at \(now - anchor)")
             haptic.playPause()
             workout.paused(true)
         }
@@ -203,10 +212,13 @@ struct WatchTrainingView: View {
         let elapsed = min(timeline.duration, (held ?? now) - anchor)
         let started = startedAt != nil && elapsed > 0
         workout.end(save: started)
+        logger.info("Timer ended complete=\(completed) elapsed=\(elapsed)")
         guard started else { return }
+        // No library write, resort or usage round trip at the start of a synced timer.
+        if !isLocal { WatchConnectivityManager.shared.notifyPlanUsed(planId: plan.id) }
         let end = Date()
         let record = TrainingRecord(trainingType: plan.trainingType, configId: plan.id,
-                                    configSnapshot: timeline.name.isEmpty ? plan.name : timeline.name,
+                                    configSnapshot: timeline.recordSnapshot(for: plan),
                                     startTime: startedAt ?? end.addingTimeInterval(-elapsed), endTime: end,
                                     completed: completed, trainingSeconds: elapsed)
         WatchStorageManager.shared.saveRecord(record)

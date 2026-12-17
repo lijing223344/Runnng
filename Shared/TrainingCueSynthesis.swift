@@ -3,6 +3,34 @@ import AVFoundation
 /// Deterministic mono cues, rendered once into the device's playback format.
 /// All offsets are measured from the event, never from the previous note's end.
 nonisolated enum TrainingCueSynthesis {
+    /// A self-contained mono WAV lets the watch play a cue without an engine
+    /// graph or a temporary file. Samples from the renderer are Float32.
+    static func waveData(_ buffer: AVAudioPCMBuffer) -> Data? {
+        guard buffer.format.channelCount == 1, buffer.frameLength > 0,
+              let samples = buffer.floatChannelData?[0],
+              let rate = UInt32(exactly: buffer.format.sampleRate), rate <= UInt32.max / 4,
+              buffer.frameLength <= (UInt32.max - 36) / 4 else { return nil }
+        let size = buffer.frameLength * 4
+        var data = Data(capacity: 44 + Int(size))
+        func write<T: FixedWidthInteger>(_ value: T) {
+            withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
+        }
+        data.append(contentsOf: "RIFF".utf8)
+        write(36 + size)
+        data.append(contentsOf: "WAVEfmt ".utf8)
+        write(UInt32(16))
+        write(UInt16(3)) // IEEE float
+        write(UInt16(1))
+        write(rate)
+        write(rate * 4)
+        write(UInt16(4))
+        write(UInt16(32))
+        data.append(contentsOf: "data".utf8)
+        write(size)
+        data.append(UnsafeRawPointer(samples).assumingMemoryBound(to: UInt8.self), count: Int(size))
+        return data
+    }
+
     private enum Voice { case pulse, bell, horn, block, coach, arena, gate, pea, round, reed, rim, mallet, glass }
 
     private struct Note {

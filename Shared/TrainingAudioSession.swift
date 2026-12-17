@@ -29,7 +29,7 @@ enum TrainingAudioSession {
             .receive(on: DispatchQueue.main).eraseToAnyPublisher()
     }
 
-    static func configure(training: Bool) throws {
+    nonisolated static func configure(training: Bool) throws {
         let session = AVAudioSession.sharedInstance()
         if session.category != .playback || !session.categoryOptions.contains(.mixWithOthers) {
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
@@ -40,7 +40,7 @@ enum TrainingAudioSession {
         try session.setActive(true)
     }
 
-    static func endTraining() {
+    nonisolated static func endTraining() {
         try? AVAudioSession.sharedInstance().setPrefersNoInterruptionsFromSystemAlerts(false)
     }
 }

@@ -341,3 +341,10 @@
 
 "watch_audio_lost" = "计时中 · 声音中断";
 "watch_pending" = "待同步训练 %d 条";
+"watch_haptic_follow" = "跟随手机";
+"watch_haptic_on" = "开启";
+"watch_haptic_off" = "关闭";
+"watch_test_cue" = "测试提示";
+"watch_cue_muted" = "音量为零，请在手机 PaceCoach 中调整。";
+"watch_connected" = "已连接";
+"watch_latest" = "最新计划";

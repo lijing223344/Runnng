@@ -367,7 +367,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
     private func applyVibration(from message: [String: Any]) {
         if let enabled = message["vibrationEnabled"] as? Bool {
             DispatchQueue.main.async {
-                WatchHapticManager.shared.isEnabled = enabled
+                WatchHapticManager.shared.phoneEnabled = enabled
             }
         }
     }

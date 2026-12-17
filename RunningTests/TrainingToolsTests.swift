@@ -4,6 +4,20 @@ import AVFoundation
 
 @MainActor
 final class TrainingToolsTests: XCTestCase {
+    func testWatchCuesDecodeAsShortMonoClips() throws {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
+        let empty = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1))
+        XCTAssertNil(TrainingCueSynthesis.waveData(empty))
+        for sound in SoundType.synthesizedCases {
+            let buffer = try XCTUnwrap(TrainingCueSynthesis.render(sound, format: format))
+            let data = try XCTUnwrap(TrainingCueSynthesis.waveData(buffer))
+            let player = try AVAudioPlayer(data: data)
+            XCTAssertEqual(player.numberOfChannels, 1)
+            XCTAssertEqual(player.duration, Double(buffer.frameLength) / format.sampleRate, accuracy: 0.001)
+            XCTAssertTrue(data.dropFirst(44).contains { $0 != 0 }, sound.rawValue)
+        }
+    }
+
     func testNoPhantomRestOrStackedCueAcrossSets() throws {
         let plan = QuickInterval(work: 2, rest: 2, rounds: 2, sets: 2, setRest: 3, prepare: 2)
         let schedule = try XCTUnwrap(QuickIntervalSchedule(plan))

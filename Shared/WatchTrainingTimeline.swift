@@ -16,7 +16,7 @@ nonisolated enum WatchPlanPolicy {
 struct WatchTrainingTimeline: Identifiable {
     enum Phase: Equatable { case run, rest, setRest, complete }
     enum Cue: Equatable {
-        case start(SoundType), split(SoundType), rest(SoundType), warning(Int), finish(SoundType)
+        case start(SoundType), split(SoundType), rest(SoundType), warning(Int), finish(SoundType), countdown(SoundType?)
     }
 
     struct Reading: Equatable {
@@ -47,6 +47,18 @@ struct WatchTrainingTimeline: Identifiable {
     let type: TrainingType
     let totalDistance: Int
     let endSound: SoundType
+    private var isQuickTimer = false
+    private var quickTick: SoundType?
+
+    // The phone timer uses the pack's split sound for the last three
+    // seconds only. Ordinary running plans count every preparation second.
+    func preparationCue(_ seconds: Int) -> Cue? {
+        guard seconds > 0, seconds <= countdown else { return nil }
+        if isQuickTimer && seconds > 3 { return nil }
+        return .countdown(quickTick)
+    }
+
+    var previewCue: Cue { steps[0].cue }
     private let lead: Int
     private let setRest: Double
     private var steps: [Step] = []
@@ -59,11 +71,23 @@ struct WatchTrainingTimeline: Identifiable {
         switch plan.trainingType {
         case .intervalTraining:
             guard let training = try? decoder.decode(IntervalTraining.self, from: plan.configData) else { return [] }
-            return training.groups.compactMap { Self(interval: $0, countdown: training.countdownSeconds) }
+            return training.groups.compactMap { group in
+                var timeline = Self(interval: group, countdown: training.countdownSeconds)
+                if training.isQuickTimer == true {
+                    timeline?.isQuickTimer = true
+                    timeline?.quickTick = SoundType.sets.first { $0.sounds.first == group.startSound }?.sounds[1]
+                }
+                return timeline
+            }
         case .paceRun:
             guard let training = try? decoder.decode(PaceRunTraining.self, from: plan.configData) else { return [] }
             return training.groups.compactMap { Self(pace: $0, countdown: training.countdownSeconds) }
         }
+    }
+
+    func recordSnapshot(for plan: SavedPlan) -> String {
+        if isQuickTimer, let config = String(data: plan.configData, encoding: .utf8) { return config }
+        return name.isEmpty ? plan.name : name
     }
 
     init?(interval group: IntervalGroup, countdown: Int) {
@@ -75,7 +99,7 @@ struct WatchTrainingTimeline: Identifiable {
         name = group.name
         sets = group.effectiveSetCount
         repetitions = group.effectiveRepetitions
-        self.countdown = min(IntervalPlanLimits.maxCountdown, max(1, countdown))
+        self.countdown = min(IntervalPlanLimits.maxCountdown, max(0, countdown))
         type = .intervalTraining
         endSound = group.endSound
         lead = group.restCountdownLeadSeconds
@@ -154,6 +178,7 @@ struct WatchTrainingTimeline: Identifiable {
               previous.rep == next.rep else { return next.entry }
         guard next.phase == .rest || next.phase == .setRest,
               next.seconds < previous.seconds, next.seconds > 0, next.seconds <= lead else { return nil }
+        if let quickTick { return .countdown(quickTick) }
         return .warning(next.seconds)
     }
 }

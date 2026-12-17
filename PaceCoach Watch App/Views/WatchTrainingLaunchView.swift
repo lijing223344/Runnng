@@ -9,6 +9,8 @@ struct WatchTrainingLaunchView: View {
     @StateObject private var workout = WatchWorkoutSession()
     @State private var checking = false
     @State private var warnBeforeStart = false
+    @AppStorage(WatchHapticManager.overrideKey) private var haptics = WatchHapticManager.Preference.followPhone
+    @AppStorage("watch_sound_volume") private var volume = 1.0
 
     init(plan: SavedPlan, isLocal: Bool = false) {
         self.isLocal = isLocal
@@ -52,6 +54,23 @@ struct WatchTrainingLaunchView: View {
                     .tint(plan.trainingType == .paceRun ? WDS.Colors.paceRun : WDS.Colors.interval)
                     .disabled(checking)
                     .accessibilityIdentifier("watch_start")
+
+                    Picker("sound_vibration".localized, selection: $haptics) {
+                        Text("watch_haptic_follow".localized).tag(WatchHapticManager.Preference.followPhone)
+                        Text("watch_haptic_on".localized).tag(WatchHapticManager.Preference.on)
+                        Text("watch_haptic_off".localized).tag(WatchHapticManager.Preference.off)
+                    }
+                    .pickerStyle(.navigationLink)
+                    .accessibilityIdentifier("watch_haptics")
+                    Button {
+                        WatchHapticManager.shared.emit(selection.previewCue)
+                    } label: {
+                        Label("watch_test_cue".localized, systemImage: "speaker.wave.2")
+                    }
+                    .accessibilityIdentifier("watch_test_cue")
+                    if volume <= 0 {
+                        Text("watch_cue_muted".localized).font(.caption2).foregroundStyle(WDS.Colors.warning)
+                    }
                 }
             } else {
                 Text("watch_invalid_plan".localized).font(.caption)

@@ -341,3 +341,10 @@
 
 "watch_audio_lost" = "Timing · audio lost";
 "watch_pending" = "Workouts pending: %d";
+"watch_haptic_follow" = "Match iPhone";
+"watch_haptic_on" = "On";
+"watch_haptic_off" = "Off";
+"watch_test_cue" = "Test cue";
+"watch_cue_muted" = "Volume is zero. Adjust it in PaceCoach on iPhone.";
+"watch_connected" = "Connected";
+"watch_latest" = "Latest plan";
