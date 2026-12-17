@@ -35,3 +35,16 @@ struct TrainingRecord: Codable, Identifiable {
         self.trainingSeconds = trainingSeconds
     }
 }
+
+/// Keep the secondary channel small. The durable queue and normal transports
+/// still carry larger snapshots, which must not crowd out a plan receipt.
+enum WatchRecordHandoff {
+    static func next(in records: [TrainingRecord]) -> Data? {
+        for record in records {
+            if let data = try? JSONEncoder().encode(record), data.count <= 32 * 1024 {
+                return data
+            }
+        }
+        return nil
+    }
+}

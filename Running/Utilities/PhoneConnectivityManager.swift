@@ -36,6 +36,8 @@ class PhoneConnectivityManager: NSObject, ObservableObject {
     // Only the matching attempt may complete the pending delivery.
     let receipts = PassthroughSubject<(String, Delivery), Never>()
 
+    private(set) var savedWatchRecord: UUID?
+
     private func snapshot() -> [String: Any] {
         let storage = StorageManager.shared
         var context = WatchSyncPayloadBuilder.makeContext(
@@ -43,6 +45,7 @@ class PhoneConnectivityManager: NSObject, ObservableObject {
         )
         context["preparedID"] = storage.watchDraft?.id.uuidString
         context["handoff"] = storage.watchPending
+        context["savedRecord"] = savedWatchRecord?.uuidString
         context["revision"] = Date().timeIntervalSince1970
         return context
     }
@@ -138,7 +141,7 @@ extension PhoneConnectivityManager: WCSessionDelegate {
             self.isWatchReachable = session.isReachable
             self.isPaired = session.isPaired
             if activationState == .activated, session.isPaired {
-                self.receiveContext(session.receivedApplicationContext)
+                self.receiveContext(session.receivedApplicationContext, publish: false)
                 self.syncPlansToWatch()
             }
         }
@@ -203,9 +206,18 @@ extension PhoneConnectivityManager: WCSessionDelegate {
         DispatchQueue.main.async { self.receiveContext(applicationContext) }
     }
 
-    private func receiveContext(_ context: [String: Any]) {
-        guard context["type"] as? String == "plan_received" else { return }
-        acceptReceipt(context, via: "context")
+    private func receiveContext(_ context: [String: Any], publish: Bool = true) {
+        if context["type"] as? String == "plan_received" {
+            acceptReceipt(context, via: "context")
+        }
+        guard let data = context["pendingRecord"] as? Data else {
+            savedWatchRecord = nil
+            return
+        }
+        guard let id = storeTrainingRecord(["data": data]) else { return }
+        savedWatchRecord = id
+        logger.info("Saved watch record \(id.uuidString, privacy: .public) via context")
+        if publish { syncPlansToWatch() }
     }
 
     private func storeTrainingRecord(_ message: [String: Any]) -> UUID? {

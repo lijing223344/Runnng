@@ -4,6 +4,41 @@ import WatchConnectivity
 
 final class WatchSyncPayloadBuilderTests: XCTestCase {
     @MainActor
+    func testRecordContextConfirmsOnlyStoredIDsAndAdvancesOneRecordAtATime() async throws {
+        let storage = StorageManager.shared
+        storage.resetForUITests()
+        defer { storage.resetForUITests() }
+        let manager = PhoneConnectivityManager.shared
+        let first = TrainingRecord(configSnapshot: "First", completed: true, trainingSeconds: 19)
+        let second = TrainingRecord(configSnapshot: "Second", completed: true, trainingSeconds: 21)
+        let large = TrainingRecord(configSnapshot: String(repeating: "x", count: 32 * 1024))
+        XCTAssertNil(WatchRecordHandoff.next(in: []))
+        XCTAssertNil(WatchRecordHandoff.next(in: [large]))
+
+        func receive(_ data: Data?) async {
+            var context: [String: Any] = ["type": "plan_received", "handoff": "unrelated"]
+            context["pendingRecord"] = data
+            manager.session(WCSession.default, didReceiveApplicationContext: context)
+            await withCheckedContinuation { resume in DispatchQueue.main.async { resume.resume() } }
+        }
+
+        await receive(nil)
+        await receive(Data())
+        XCTAssertNil(manager.savedWatchRecord)
+        XCTAssertTrue(storage.loadTrainingRecords().isEmpty)
+        let head = try XCTUnwrap(WatchRecordHandoff.next(in: [large, first, second]))
+        await receive(head)
+        await receive(head)
+        XCTAssertEqual(manager.savedWatchRecord, first.id)
+        XCTAssertEqual(storage.loadTrainingRecords().map(\.id), [first.id])
+        await receive(WatchRecordHandoff.next(in: [second]))
+        XCTAssertEqual(manager.savedWatchRecord, second.id)
+        XCTAssertEqual(Set(storage.loadTrainingRecords().map(\.id)), [first.id, second.id])
+        await receive(nil)
+        XCTAssertNil(manager.savedWatchRecord)
+    }
+
+    @MainActor
     func testWatchReceivesAcknowledgementOnlyAfterTheRecordIsStoredOnce() async throws {
         let storage = StorageManager.shared
         storage.resetForUITests()

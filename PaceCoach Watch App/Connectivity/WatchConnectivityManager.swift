@@ -22,7 +22,7 @@ class WatchConnectivityManager: NSObject, ObservableObject {
     /// Keep a durable copy until the phone confirms its write.
     private var pendingRecords: [TrainingRecord] = []
     private let pendingKey = "watch_pending_records"
-    private let pendingQueue = DispatchQueue(label: "com.pacecoach.pending-records")
+    private let pendingQueue = DispatchQueue(label: "com.pacecoach.pending-records", qos: .userInitiated)
 
     private override init() {
         super.init()
@@ -69,8 +69,36 @@ class WatchConnectivityManager: NSObject, ObservableObject {
     private func savePendingRecords() {
         guard let data = try? JSONEncoder().encode(pendingRecords) else { return }
         UserDefaults.standard.set(data, forKey: pendingKey)
+        publishPendingRecord()
         let count = pendingRecords.count
         DispatchQueue.main.async { [weak self] in self?.pendingCount = count }
+    }
+
+    // transferUserInfo may stall even while application contexts are arriving.
+    // Offer one outstanding record at a time. Advance only after a phone write.
+    private func publishPendingRecord() {
+        let data = WatchRecordHandoff.next(in: pendingRecords)
+        updateContext(pending: data)
+    }
+
+    // The watch has just one outgoing context. Serialize read/modify/write so
+    // plan receipts never replace an outstanding record (or vice versa).
+    private func updateContext(receipt: [String: String]? = nil, pending: Data? = nil) {
+        receiptQueue.async { [self] in
+            let session = WCSession.default
+            guard session.activationState == .activated else { return }
+            var context = session.applicationContext
+            if let receipt {
+                guard context["handoff"] as? String != receipt["handoff"] else { return }
+                for (key, value) in receipt { context[key] = value }
+            } else {
+                guard context["pendingRecord"] as? Data != pending else { return }
+                context["pendingRecord"] = pending
+                if context.isEmpty { context["type"] = "records_cleared" }
+            }
+            do { try session.updateApplicationContext(context) }
+            catch { logger.error("Watch context failed: \(error.localizedDescription)") }
+        }
     }
 
     func sendTrainingRecord(_ record: TrainingRecord) {
@@ -95,12 +123,13 @@ class WatchConnectivityManager: NSObject, ObservableObject {
     /// Retry sending all pending records when iPhone becomes reachable
     func syncNow() {
         requestPlansSync()
-        if isReachable && pendingCount > 0 { flushPendingRecords() }
+        if pendingCount > 0 { flushPendingRecords() }
     }
 
     private func flushPendingRecords() {
         pendingQueue.async { [weak self] in
             guard let self else { return }
+            self.publishPendingRecord()
             let records = self.pendingRecords
             guard !records.isEmpty else { return }
             // A transfer queued by the OS is not a write receipt from the phone.
@@ -127,7 +156,7 @@ class WatchConnectivityManager: NSObject, ObservableObject {
         if session.isReachable {
             session.sendMessage(message, replyHandler: { [weak self] reply in
                 guard reply["status"] as? String == "ok" else { return }
-                if let id = reply["id"] as? String, id != record.id.uuidString { return }
+                guard reply["id"] as? String == record.id.uuidString else { return }
                 self?.removePendingRecord(record.id)
             }, errorHandler: { _ in enqueueOnce() })
         } else {
@@ -334,6 +363,9 @@ extension WatchConnectivityManager: WCSessionDelegate {
     }
 
     private func handleUnifiedContext(_ context: [String: Any]) {
+        if let raw = context["savedRecord"] as? String, let id = UUID(uuidString: raw) {
+            removePendingRecord(id)
+        }
         if context["plans"] != nil {
             applyPlans(from: context)
         } else {
@@ -397,15 +429,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
             }
             // The most recent verified handoff remains available even if the
             // live reply is delayed or the phone goes away before processing it.
-            if let token {
-                self.receiptQueue.async { [receipt] in
-                    let session = WCSession.default
-                    guard session.activationState == .activated,
-                          session.applicationContext["handoff"] as? String != token else { return }
-                    do { try session.updateApplicationContext(receipt) }
-                    catch { self.logger.error("Receipt context failed: \(error.localizedDescription)") }
-                }
-            }
+            if token != nil { self.updateContext(receipt: receipt) }
         }
     }
 
