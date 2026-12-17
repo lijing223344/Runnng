@@ -305,66 +305,21 @@ nonisolated enum FieldTestTones {
 
 // MARK: - Speech
 
-enum FieldTestSpeechText {
-    static func text(for speech: FieldTestCue.Kind.Speech, kind: FieldTestKind, language: String = "en") -> String {
-        let code = language.hasPrefix("zh") ? "zh-Hans" : "en"
-        let voiceBundle = Bundle.main.path(forResource: code, ofType: "lproj").flatMap(Bundle.init(path:))
-        func phrase(_ key: String, _ value: String = "") -> String {
-            let format = (voiceBundle ?? .main).localizedString(forKey: key, value: nil, table: "Localizable")
-            return String(format: format, value)
-        }
-        switch speech {
-        case .intro:
-            switch kind.family {
-            case .intermittentFitness: return phrase(kind == .ift28m10 ? "field_test_ift_intro_b" : "field_test_ift_intro_a")
-            case .yoyo: return phrase("field_test_intro_" + kind.rawValue)
-            case .shuttleBeep: return phrase("field_test_intro_shuttle", speedText(kind.beepTest.length))
-            }
-        case .countIn(let number):
-            return phrase("field_test_count_" + String(number))
-        case .line(let line): return phrase("field_test_ift_line", line.rawValue)
-        case .level(let label): return phrase("field_test_speech_level", label)
-        case .speed(let speed): return phrase("field_test_speech_speed", speedText(speed))
-        case .quickSpeed(let speed): return phrase("field_test_speech_speed_quick", speedText(speed))
-        case .finished: return phrase("field_test_speech_finished")
-        }
-    }
-
-    /// "13.5", and "13" for a whole number.
-    nonisolated static func speedText(_ speed: Double) -> String {
-        Int(exactly: speed).map(String.init) ?? String(speed)
-    }
-}
-
-/// Renders short phrases once with the on-device voice and hands back one buffer
-/// in the engine's format. Nothing leaves the device.
-nonisolated final class FieldTestSpeechRenderer {
-    // The joined buffer is privately allocated, fully filled before delivery,
-    // and never written to after it leaves the render callback.
+/// Decode only the fixed calls shipped with the protocols. No voice database or
+/// speech service is needed, including on the first launch without connectivity.
+nonisolated final class FieldTestSpeechRenderer: @unchecked Sendable {
+    // Only fully converted buffers are shared. Neither a player nor the cache
+    // writes to the samples after delivery.
     enum Outcome: @unchecked Sendable {
         case buffer(AVAudioPCMBuffer)
-        /// The voice had nothing to say for this phrase.
         case silent
-        /// Nothing came back in time: the voice is not to be had on this device, now.
         case timedOut
-        /// The coach chose not to wait for it.
         case aborted
     }
 
-    /// How long one phrase may take. A synthesizer with no voice for the
-    /// language never answers at all, and a coach on the field cannot wait.
     static let timeout: TimeInterval = 6
 
-    // The synthesizer hands its buffers over on one of its own queues.
-    private nonisolated final class ChunkBox {
-        var source: AVAudioFormat?
-        var bytes = Data()
-        var invalid = false
-        var ended = false
-    }
-
-    /// Hands one continuation back exactly once, whichever of the synthesizer,
-    /// the timeout and the abort comes first — on whatever thread they arrive.
+    // Delivery, cancellation and timeout can race. Resume a waiter once.
     private nonisolated final class Once: @unchecked Sendable {
         private let lock = NSLock()
         private var pending: CheckedContinuation<Outcome, Never>?
@@ -402,84 +357,49 @@ nonisolated final class FieldTestSpeechRenderer {
         }
     }
 
-    // Voice database access itself can stall during an OS voice update.
-    // All voice and synthesizer access stays on this serial queue, including
-    // cancellation. The independent timeout also covers the initial lookup.
-    private nonisolated final class SpeechWorker: @unchecked Sendable {
-        // NSCache synchronizes access across preparations. Only finished,
-        // immutable mono buffers can be shared between training sessions.
-        private final class Clips: @unchecked Sendable {
-            let buffers = NSCache<NSString, AVAudioPCMBuffer>()
+    // Mono signed 16-bit PCM, little endian, 24 kHz. The localized call is
+    // the key, so an edit can never silently select a different speed or line.
+    private static func bank(_ language: String) -> [String: Data] {
+        guard let url = Bundle.main.url(forResource: "field-voice-\(language)", withExtension: "plist"),
+              let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+              let calls = try? PropertyListDecoder().decode([String: Data].self, from: data) else { return [:] }
+        return calls
+    }
 
-            init() {
-                buffers.countLimit = 32
-                buffers.totalCostLimit = 6 * 1024 * 1024
-            }
-        }
-        private static let clips = Clips()
-        private let queue = DispatchQueue(label: "com.pacecoach.field-voice", qos: .userInitiated)
-        private let locale: String
-        private var synthesizer: AVSpeechSynthesizer?
-        private var cachedVoice: AVSpeechSynthesisVoice?
+    private static let mandarin = bank("zh")
+    private static let english = bank("en")
+    private static let preparation = DispatchQueue(label: "com.pacecoach.field-voice", qos: .userInitiated)
+    private final class Clips: @unchecked Sendable {
+        let buffers = NSCache<NSString, AVAudioPCMBuffer>()
 
-        private func resolveVoice() -> AVSpeechSynthesisVoice? {
-            if let cachedVoice { return cachedVoice }
-            let installed = AVSpeechSynthesisVoice.speechVoices().filter {
-                $0.language == locale && $0.quality.rawValue > AVSpeechSynthesisVoiceQuality.default.rawValue
-                    && !$0.voiceTraits.contains(.isPersonalVoice) && !$0.voiceTraits.contains(.isNoveltyVoice)
-            }
-            cachedVoice = installed.max { $0.quality.rawValue < $1.quality.rawValue } ?? AVSpeechSynthesisVoice(language: locale)
-            return cachedVoice
-        }
-
-        init(language: String) {
-            locale = language.hasPrefix("zh") ? "zh-CN" : (language == "en" ? "en-US" : language)
-        }
-
-        func write(_ text: String, rate: Float, target: AVAudioFormat, once: Once) {
-            queue.async { [self] in
-                guard !once.completed else { return }
-                guard let voice = resolveVoice() else { once.resume(returning: .silent); return }
-                guard !once.completed else { return }
-                let key = "\(voice.identifier)|\(rate.bitPattern)|\(target.sampleRate.bitPattern)|\(text)"
-                if let buffer = Self.clips.buffers.object(forKey: key as NSString), buffer.format == target {
-                    once.resume(returning: .buffer(buffer))
-                    return
-                }
-                let utterance = AVSpeechUtterance(string: text)
-                utterance.voice = voice
-                utterance.rate = AVSpeechUtteranceDefaultSpeechRate * rate
-                let synth = synthesizer ?? AVSpeechSynthesizer()
-                synthesizer = synth
-                guard !once.completed else { return }
-                let box = ChunkBox()
-                synth.write(utterance) { buffer in
-                    FieldTestSpeechRenderer.receive(buffer, box: box, target: target, once: once) { clip in
-                        Self.clips.buffers.setObject(clip, forKey: key as NSString,
-                                                     cost: Int(clip.frameLength) * MemoryLayout<Float>.stride)
-                    }
-                }
-            }
-        }
-
-        func stop() {
-            queue.async { [self] in synthesizer?.stopSpeaking(at: .immediate) }
+        init() {
+            buffers.countLimit = 32
+            buffers.totalCostLimit = 6 * 1024 * 1024
         }
     }
 
-    private let worker: SpeechWorker
+    private static let clips = Clips()
+    private let queue: DispatchQueue
+    private let language: String
     private let target: AVAudioFormat
     private let lock = NSLock()
     private var current: Once?
+    private var aborted = false
 
-    init(language: String, target: AVAudioFormat) {
+    init(language: String, target: AVAudioFormat, queue: DispatchQueue? = nil) {
+        self.language = String(language.prefix(2))
         self.target = target
-        worker = SpeechWorker(language: language)
+        self.queue = queue ?? Self.preparation
     }
 
-    func render(_ text: String, rate: Float = 1) async -> Outcome {
+    func render(_ text: String) async -> Outcome {
         let once = Once()
-        lock.withLock { current = once }
+        let stopped = lock.withLock {
+            if aborted { return true }
+            current = once
+            return false
+        }
+        guard !stopped else { return .aborted }
         defer {
             lock.withLock {
                 if current === once { current = nil }
@@ -487,57 +407,44 @@ nonisolated final class FieldTestSpeechRenderer {
         }
         return await withCheckedContinuation { continuation in
             once.hold(continuation)
-            worker.write(text, rate: rate, target: target, once: once)
-            Task.detached { [weak once] in
-                try? await Task.sleep(for: .seconds(Self.timeout))
+            queue.async { [self] in
+                guard !once.completed else { return }
+                once.resume(returning: decode(text))
+            }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.timeout) { [weak once] in
                 once?.resume(returning: .timedOut)
             }
         }
     }
 
-    private static func receive(_ buffer: AVAudioBuffer, box: ChunkBox, target: AVAudioFormat,
-                                once: Once, cache: (AVAudioPCMBuffer) -> Void) {
-        guard !once.completed else { return }
-        // The final callback can be an empty PCM buffer, sometimes
-        // repeated. Append audio only and complete the phrase once.
-        guard !box.ended else { return }
-        if let buffer = buffer as? AVAudioPCMBuffer, buffer.frameLength > 0 {
-            // Copy only valid PCM frames while the synthesizer owns this callback.
-            // Some voices finish with a single zero frame.
-            let format = buffer.format
-            let size = Int(buffer.frameLength) * Int(format.streamDescription.pointee.mBytesPerFrame)
-            guard format.channelCount == 1, box.source == nil || box.source == format,
-                  let bytes = buffer.audioBufferList.pointee.mBuffers.mData,
-                  size > 0, size <= buffer.audioBufferList.pointee.mBuffers.mDataByteSize else {
-                box.invalid = true
-                return
-            }
-            box.source = format
-            box.bytes.append(bytes.assumingMemoryBound(to: UInt8.self), count: size)
-            return
+    private func decode(_ text: String) -> Outcome {
+        let key = "\(language)|\(target.sampleRate.bitPattern)|\(text)" as NSString
+        if let buffer = Self.clips.buffers.object(forKey: key), buffer.format == target {
+            return .buffer(buffer)
         }
-        box.ended = true
-        if !box.invalid, let format = box.source,
-           let joined = Self.joined(box.bytes, source: format, into: target) {
-            guard !once.completed else { return }
-            cache(joined)
-            once.resume(returning: .buffer(joined))
-        } else {
-            once.resume(returning: .silent)
+        let bytes: Data?
+        switch language {
+        case "zh": bytes = Self.mandarin[text]
+        case "en": bytes = Self.english[text]
+        default: return .silent
         }
+        guard let bytes, bytes.count <= 24_000 * 2 * 10,
+              let source = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000,
+                                         channels: 1, interleaved: false),
+              let buffer = Self.joined(bytes, source: source, into: target) else { return .silent }
+        Self.clips.buffers.setObject(buffer, forKey: key, cost: Int(buffer.frameLength) * MemoryLayout<Float>.stride)
+        return .buffer(buffer)
     }
 
-    /// Stops waiting for the phrase being rendered.
     func abort() {
-        lock.lock()
-        let once = current
-        lock.unlock()
+        let once = lock.withLock {
+            aborted = true
+            return current
+        }
         once?.resume(returning: .aborted)
-        worker.stop()
     }
 
-    /// A single converter per utterance preserves the filter history across callbacks.
-    /// Reinitializing it on each chunk used to put a transient at every boundary.
+    /// Convert the entire call at once to preserve filter history across syllables.
     static func joined(_ bytes: Data, source: AVAudioFormat, into target: AVAudioFormat) -> AVAudioPCMBuffer? {
         let stride = Int(source.streamDescription.pointee.mBytesPerFrame)
         guard stride > 0, source.channelCount == 1, target.channelCount == 1,
@@ -795,22 +702,20 @@ final class FieldTestAudioController: ObservableObject {
             guard phase == .preparing else { return }
             let text = FieldTestSpeechText.text(for: phrase, kind: test.kind, language: speechLanguage)
             guard let window = windows[phrase] else { continue }
-            var outcome = await renderer.render(text)
+            let outcome = await renderer.render(text)
             guard self.renderer === renderer else { return }
-            if case .buffer(let buffer) = outcome, duration(of: buffer) > window {
-                outcome = await renderer.render(text, rate: 1.16)
-                guard self.renderer === renderer else { return }
-            }
             switch outcome {
             case .buffer(let buffer):
-                if duration(of: buffer) > window { voiceDropped = true }
-                speech[phrase] = buffer
+                if duration(of: buffer) <= window {
+                    speech[phrase] = buffer
+                } else {
+                    voiceDropped = true
+                }
                 preparedSpeech += 1
             case .silent:
                 voiceDropped = true
                 preparedSpeech += 1
-            // Nothing comes back from a synthesizer without the voice, so the
-            // phrases after the first would each wait their turn for nothing.
+            // A stalled disk read must not delay the remaining tones.
             case .timedOut:
                 voiceDropped = true
                 return

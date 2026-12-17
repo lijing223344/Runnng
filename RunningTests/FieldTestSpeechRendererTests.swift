@@ -5,6 +5,37 @@ import AVFoundation
 final class FieldTestSpeechRendererTests: XCTestCase {
     private let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
 
+    func testEveryCallIsAvailableOfflineAndFitsItsShortestWindow() async throws {
+        for language in ["zh", "en"] {
+            var windows = [String: TimeInterval]()
+            for kind in FieldTestKind.allCases {
+                for cue in FieldTestProtocol.of(kind).cues {
+                    guard case .speech(let phrase) = cue.kind, let end = cue.deadline else { continue }
+                    let text = FieldTestSpeechText.text(for: phrase, kind: kind, language: language)
+                    windows[text] = min(windows[text] ?? .infinity, end - cue.time)
+                }
+            }
+            XCTAssertFalse(windows.isEmpty)
+            let url = try XCTUnwrap(Bundle.main.url(forResource: "field-voice-\(language)", withExtension: "plist"))
+            let bank = try PropertyListDecoder().decode([String: Data].self, from: Data(contentsOf: url))
+            XCTAssertEqual(Set(bank.keys), Set(windows.keys))
+            let renderer = FieldTestSpeechRenderer(language: language, target: format)
+            for (text, window) in windows.sorted(by: { $0.key < $1.key }) {
+                guard case .buffer(let buffer) = await renderer.render(text) else {
+                    XCTFail("Missing audio for \(text)")
+                    continue
+                }
+                XCTAssertEqual(buffer.format, format, text)
+                XCTAssertLessThanOrEqual(Double(buffer.frameLength) / format.sampleRate, window, text)
+                let channel = try XCTUnwrap(buffer.floatChannelData?[0])
+                let frames = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))
+                XCTAssertTrue(frames.contains { abs($0) > 0.01 }, text)
+                XCTAssertTrue(frames.allSatisfy { $0.isFinite && abs($0) <= 1 }, text)
+            }
+            print("OFFLINE_VOICE language=\(language) calls=\(windows.count)")
+        }
+    }
+
     func testLanguageDoesNotDependOnUIAndSettingsRoundTrip() throws {
         XCTAssertEqual(FieldTestSpeechText.text(for: .level("15"), kind: .yoyoIR1, language: "zh"), "第 15 级")
         XCTAssertEqual(FieldTestSpeechText.text(for: .level("15"), kind: .yoyoIR1, language: "en"), "Level 15")
@@ -47,7 +78,6 @@ final class FieldTestSpeechRendererTests: XCTestCase {
         defer { sound.endTrainingRuntimeSupport(); sound.setVolume(previous) }
         XCTAssertEqual(sound.volume, 0)
         for code in ["en", "zh"] {
-            guard AVSpeechSynthesisVoice(language: code == "zh" ? "zh-CN" : "en-US") != nil else { continue }
             let player = FieldTestAudioController(test: .of(.yoyoIR1), language: code, preview: true, sound: sound)
             await player.start()
             XCTAssertEqual(player.scheduledTones.map(\.cue.time), [0])
@@ -70,7 +100,7 @@ final class FieldTestSpeechRendererTests: XCTestCase {
             defer { player.stop() }
             let start = Task { await player.start() }
             while player.phase == .idle { await Task.yield() }
-            try XCTSkipUnless(player.phase == .preparing, "No speech renderer available")
+            XCTAssertEqual(player.phase, .preparing)
             if cancel { player.stop() } else { player.skipSpeech() }
             await start.value
             XCTAssertEqual(player.phase, cancel ? .idle : .running)
@@ -80,27 +110,21 @@ final class FieldTestSpeechRendererTests: XCTestCase {
         }
     }
 
-    /// A synthesizer with no voice for a language never answers. Before the
-    /// timeout this test hung for good; the coach's screen hung with it.
     func testARenderAlwaysComesBackWithinTheTimeout() async {
         let renderer = FieldTestSpeechRenderer(language: "en-US", target: format)
         let started = Date()
 
-        let outcome = await renderer.render("Level five")
+        let outcome = await renderer.render("unknown call")
 
         XCTAssertLessThan(Date().timeIntervalSince(started), FieldTestSpeechRenderer.timeout + 3)
-        switch outcome {
-        case .buffer, .silent, .timedOut, .aborted: break
-        }
+        guard case .silent = outcome else { return XCTFail("An unknown call must never play a different phrase") }
     }
 
     func testInstalledVoiceDeliversConsecutiveAudiblePhrases() async throws {
-        try XCTSkipUnless(AVSpeechSynthesisVoice.speechVoices().contains { $0.language == "en-US" },
-                          "No US English voice installed")
         let renderer = FieldTestSpeechRenderer(language: "en-US", target: format)
-        for phrase in ["Level five", "Level six"] {
+        for phrase in ["Level 5", "Level 6"] {
             guard case .buffer(let buffer) = await renderer.render(phrase) else {
-                return XCTFail("An installed voice must return audio for \(phrase)")
+                return XCTFail("The bundled voice must return audio for \(phrase)")
             }
             let channel = try XCTUnwrap(buffer.floatChannelData?[0])
             XCTAssertGreaterThan(buffer.frameLength, 0)
@@ -115,15 +139,18 @@ final class FieldTestSpeechRendererTests: XCTestCase {
     }
 
     func testAbortingARenderEndsTheWaitAtOnce() async {
-        let renderer = FieldTestSpeechRenderer(language: "en-US", target: format)
+        let queue = DispatchQueue(label: "test.suspended.voice")
+        queue.suspend()
+        defer { queue.resume() }
+        let renderer = FieldTestSpeechRenderer(language: "en-US", target: format, queue: queue)
         let started = Date()
-        let render = Task { await renderer.render("Level twenty-one, shuttle eight") }
+        let render = Task { await renderer.render("Level 21") }
         try? await Task.sleep(for: .milliseconds(200))
 
         renderer.abort()
 
         let outcome = await render.value
         XCTAssertLessThan(Date().timeIntervalSince(started), FieldTestSpeechRenderer.timeout)
-        if case .timedOut = outcome { XCTFail("the abort, not the clock, should have ended it") }
+        guard case .aborted = outcome else { return XCTFail("The suspended read must be cancelled") }
     }
 }
