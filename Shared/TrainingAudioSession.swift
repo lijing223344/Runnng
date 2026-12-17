@@ -37,6 +37,11 @@ enum TrainingAudioSession {
         // Unsupported preferences must not prevent playback. Full-screen calls
         // and accepted calls can interrupt even when this succeeds.
         try? session.setPrefersNoInterruptionsFromSystemAlerts(training)
+#if os(iOS)
+        // Starting the phone's output engine activates its session. Avoid a
+        // separate blocking activation on the main thread on iOS 27 and later.
+        if #available(iOS 27, *) { return }
+#endif
         try session.setActive(true)
     }
 

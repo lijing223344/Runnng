@@ -122,7 +122,12 @@ class SoundManager: ObservableObject {
 
     private func markUnavailable() {
         requiresActivation = true
-        if !servicesLost { resetPlayerPool() }
+        if !servicesLost {
+            resetPlayerPool()
+            // Even a route change can leave the graph nominally running.
+            // Force a fresh engine start to reactivate output on recovery.
+            if #available(iOS 27, *), engine.isRunning { engine.pause() }
+        }
         if !audioInterrupted { audioInterrupted = true }
     }
 
