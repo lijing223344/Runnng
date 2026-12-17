@@ -13,6 +13,7 @@ class WatchConnectivityManager: NSObject, ObservableObject {
     @Published private var requestID: UUID?
     var isSyncing: Bool { requestID != nil }
     @Published private(set) var preparedID: String?
+    private let receiptQueue = DispatchQueue(label: "com.pacecoach.watch.receipts", qos: .userInitiated)
     private let preparedKey = "watch_prepared_plan"
     private let revisionKey = "watch_plan_revision"
 
@@ -394,6 +395,17 @@ extension WatchConnectivityManager: WCSessionDelegate {
             } else if token != nil && WCSession.default.isReachable {
                 WCSession.default.sendMessage(receipt, replyHandler: nil)
             }
+            // The most recent verified handoff remains available even if the
+            // live reply is delayed or the phone goes away before processing it.
+            if let token {
+                self.receiptQueue.async { [receipt] in
+                    let session = WCSession.default
+                    guard session.activationState == .activated,
+                          session.applicationContext["handoff"] as? String != token else { return }
+                    do { try session.updateApplicationContext(receipt) }
+                    catch { self.logger.error("Receipt context failed: \(error.localizedDescription)") }
+                }
+            }
         }
     }
 
@@ -405,7 +417,8 @@ extension WatchConnectivityManager: WCSessionDelegate {
     }
 
     private func applyVibration(from message: [String: Any]) {
-        if let enabled = message["vibrationEnabled"] as? Bool {
+        if let enabled = message["vibrationEnabled"] as? Bool,
+           enabled != WatchHapticManager.shared.phoneEnabled {
             WatchHapticManager.shared.phoneEnabled = enabled
         }
     }

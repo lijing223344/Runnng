@@ -21,6 +21,8 @@ class PhoneConnectivityManager: NSObject, ObservableObject {
 
     private let logger = Logger(subsystem: "com.pacecoach.phone", category: "watch")
 
+    private let contextQueue = DispatchQueue(label: "com.pacecoach.phone.watch-context", qos: .userInitiated)
+
     private override init() {
         super.init()
         if WCSession.isSupported() {
@@ -45,10 +47,11 @@ class PhoneConnectivityManager: NSObject, ObservableObject {
         return context
     }
 
-    private func acceptReceipt(_ reply: [String: Any]) {
+    private func acceptReceipt(_ reply: [String: Any], via channel: String) {
         guard let token = reply["handoff"] as? String,
               StorageManager.shared.confirmWatchPlan(reply) else { return }
-        logger.info("Watch validated the pending plan")
+        let id = reply["preparedID"] as? String ?? ""
+        logger.info("Watch validated the pending plan \(id, privacy: .public) via \(channel, privacy: .public)")
         receipts.send((token, .delivered))
     }
 
@@ -70,13 +73,23 @@ class PhoneConnectivityManager: NSObject, ObservableObject {
         guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
         var context = snapshot()
         let token = context["handoff"] as? String
-        do {
-            guard context["plans"] != nil else { throw CocoaError(.coderInvalidValue) }
-            try session.updateApplicationContext(context)
-        } catch {
-            logger.error("Watch context failed: \(error.localizedDescription)")
+        guard context["plans"] != nil else {
             if let token { receipts.send((token, .failed)) }
             return
+        }
+        // Context publication can block on the system service. Keep these
+        // writes ordered without delaying the interactive message or UI.
+        contextQueue.async { [context] in
+            do {
+                try session.updateApplicationContext(context)
+            } catch {
+                self.logger.error("Watch context failed: \(error.localizedDescription)")
+                DispatchQueue.main.async {
+                    if let token, token == StorageManager.shared.watchPending {
+                        self.receipts.send((token, .failed))
+                    }
+                }
+            }
         }
         guard session.isReachable else {
             if let token { receipts.send((token, .queued)) }
@@ -92,7 +105,7 @@ class PhoneConnectivityManager: NSObject, ObservableObject {
                 if reply["status"] as? String == "invalid" {
                     if token == StorageManager.shared.watchPending { self.receipts.send((token, .invalid)) }
                 } else {
-                    self.acceptReceipt(reply)
+                    self.acceptReceipt(reply, via: "reply")
                 }
             }
         }, errorHandler: { _ in
@@ -112,6 +125,7 @@ class PhoneConnectivityManager: NSObject, ObservableObject {
             receipts.send((token.uuidString, .invalid))
             return
         }
+        logger.info("Sending plan \(plan.id.uuidString, privacy: .public)")
         syncPlansToWatch()
     }
 }
@@ -124,6 +138,7 @@ extension PhoneConnectivityManager: WCSessionDelegate {
             self.isWatchReachable = session.isReachable
             self.isPaired = session.isPaired
             if activationState == .activated, session.isPaired {
+                self.receiveContext(session.receivedApplicationContext)
                 self.syncPlansToWatch()
             }
         }
@@ -184,6 +199,15 @@ extension PhoneConnectivityManager: WCSessionDelegate {
         handleReceivedMessage(userInfo)
     }
 
+    func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
+        DispatchQueue.main.async { self.receiveContext(applicationContext) }
+    }
+
+    private func receiveContext(_ context: [String: Any]) {
+        guard context["type"] as? String == "plan_received" else { return }
+        acceptReceipt(context, via: "context")
+    }
+
     private func storeTrainingRecord(_ message: [String: Any]) -> UUID? {
         guard let data = message["data"] as? Data,
               let record = try? JSONDecoder().decode(TrainingRecord.self, from: data) else { return nil }
@@ -207,7 +231,7 @@ extension PhoneConnectivityManager: WCSessionDelegate {
             }
 
         case "plan_received":
-            DispatchQueue.main.async { self.acceptReceipt(message) }
+            DispatchQueue.main.async { self.acceptReceipt(message, via: "message") }
 
         case "plan_used":
             guard let idString = message["planId"] as? String,

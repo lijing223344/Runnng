@@ -110,6 +110,38 @@ extension WatchSyncPayloadBuilderTests {
 
 extension WatchSyncPayloadBuilderTests {
     @MainActor
+    func testReceiptContextSurvivesLateReplyAndDoesNotConfirmANewerSend() async throws {
+        let storage = StorageManager.shared
+        storage.resetForUITests()
+        defer { storage.resetForUITests() }
+        let plan = SavedPlan(trainingType: .intervalTraining, configData: try JSONEncoder().encode(QuickInterval().training))
+        let manager = PhoneConnectivityManager.shared
+        var notifications = [String]()
+        let observation = manager.receipts.sink { token, result in
+            if result == .delivered { notifications.append(token) }
+        }
+        defer { observation.cancel() }
+        let old = UUID(), current = UUID()
+        func deliver(_ token: UUID, type: String = "plan_received", live: Bool = false) async {
+            let receipt = ["type": type, "handoff": token.uuidString, "preparedID": plan.id.uuidString, "status": "ok"]
+            if live { manager.session(.default, didReceiveMessage: receipt) }
+            else { manager.session(.default, didReceiveApplicationContext: receipt) }
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+        XCTAssertTrue(storage.stageWatchPlan(plan, token: old))
+        XCTAssertTrue(storage.stageWatchPlan(plan, token: current))
+        await deliver(old)
+        await deliver(current, type: "record_saved")
+        XCTAssertEqual(storage.watchPending, current.uuidString)
+        await deliver(current)
+        XCTAssertNil(storage.watchPending)
+        await deliver(current, live: true)
+        XCTAssertEqual(notifications, [current.uuidString])
+    }
+
+    @MainActor
     func testOnlyCurrentValidatedPlanAndAttemptCanClearPendingDelivery() throws {
         let storage = StorageManager.shared
         storage.resetForUITests()
