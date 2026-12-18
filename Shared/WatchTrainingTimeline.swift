@@ -51,11 +51,9 @@ struct WatchTrainingTimeline: Identifiable {
     private var isQuickTimer = false
     private var quickTick: SoundType?
 
-    // The phone timer uses the pack's split sound for the last three
-    // seconds only. Ordinary running plans count every preparation second.
+    // Count every preparation second. Only recovery warnings use the lead limit.
     func preparationCue(_ seconds: Int) -> Cue? {
         guard seconds > 0, seconds <= countdown else { return nil }
-        if isQuickTimer && seconds > 3 { return nil }
         return .countdown(quickTick)
     }
 
@@ -68,7 +66,7 @@ struct WatchTrainingTimeline: Identifiable {
     }
 
     var firstCue: Cue {
-        preparationCue(min(countdown, 3)) ?? previewCue
+        preparationCue(countdown) ?? previewCue
     }
 
     var previewCue: Cue { steps[0].cue }
@@ -191,14 +189,34 @@ struct WatchTrainingTimeline: Identifiable {
     // current event itself, and never replay the intervening events.
     func liveCue(from previous: Reading?, to next: Reading) -> Cue? {
         guard let cue = cue(from: previous, to: next) else { return nil }
-        let age: Double
+        return remainingWindow(for: cue, at: next) > 0 ? cue : nil
+    }
+
+    // A wake-up can straddle the start of a long interval. Allow its current
+    // first second, never a catch-up burst or a cue beside the next boundary.
+    // Audio queue time draws from this same budget.
+    func remainingWindow(for cue: Cue, at next: Reading) -> TimeInterval {
         switch cue {
         case .warning, .countdown:
-            age = Double(next.seconds) - next.remaining
-        default:
-            age = next.timeSinceEntry
+            return 0.5 - (Double(next.seconds) - next.remaining)
+        case .start, .rest:
+            let window = min(1, 0.5 * (next.remaining + next.timeSinceEntry))
+            return window - next.timeSinceEntry
+        case .finish:
+            return 1 - next.timeSinceEntry
+        case .split:
+            return 0.5 - next.timeSinceEntry
         }
-        return age < 0.5 ? cue : nil
+    }
+
+    // Warm just the next boundary, especially after a long quiet interval.
+    // This is a hint only. Actual playback always comes from the live clock.
+    func nextBeat(after current: Reading, at elapsed: Double) -> Cue? {
+        guard current.phase != .complete else { return nil }
+        let untilBoundary = current.remaining - Double(current.seconds - 1)
+        guard untilBoundary > 0.35 else { return nil }
+        let future = reading(at: elapsed + untilBoundary + 0.000001)
+        return cue(from: current, to: future)
     }
 
     func cue(from previous: Reading?, to next: Reading) -> Cue? {

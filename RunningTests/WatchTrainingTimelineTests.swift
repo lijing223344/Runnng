@@ -41,6 +41,40 @@ final class WatchTrainingTimelineTests: XCTestCase {
         XCTAssertEqual(clock.liveCue(from: rest, to: clock.reading(at: 18.2)), .start(interval.startSound))
     }
 
+    func testNextBeatWarmsOnlyTheUpcomingCueAfterLongSilence() throws {
+        let group = IntervalGroup(runTime: 15, restTime: 45, repetitions: 2, countdownSeconds: 3)
+        let clock = try XCTUnwrap(WatchTrainingTimeline(interval: group, countdown: 5))
+        func upcoming(_ t: Double) -> WatchTrainingTimeline.Cue? {
+            clock.nextBeat(after: clock.reading(at: t), at: t)
+        }
+        XCTAssertNil(upcoming(12))
+        XCTAssertEqual(upcoming(14.002), .rest(group.restSound))
+        XCTAssertNil(upcoming(14.8))
+        XCTAssertNil(upcoming(55))
+        XCTAssertEqual(upcoming(56.003), .warning(3))
+        XCTAssertEqual(upcoming(57.001), .warning(2))
+        XCTAssertEqual(upcoming(58.01), .warning(1))
+        XCTAssertEqual(upcoming(59.01), .start(group.startSound))
+        XCTAssertEqual(upcoming(74.01), .finish(group.endSound))
+        XCTAssertNil(upcoming(75.01))
+    }
+
+    func testWakeKeepsOnlyTheCurrentIntervalCueAndSharesItsDeadlineWithAudio() throws {
+        let group = IntervalGroup(runTime: 8, restTime: 10, repetitions: 2, countdownSeconds: 3)
+        let clock = try XCTUnwrap(WatchTrainingTimeline(interval: group, countdown: 3))
+        let awake = clock.reading(at: 0.75)
+        XCTAssertEqual(clock.liveCue(from: nil, to: awake), .start(group.startSound))
+        XCTAssertEqual(clock.remainingWindow(for: awake.entry, at: awake), 0.25)
+        XCTAssertNil(clock.liveCue(from: awake, to: clock.reading(at: 0.8)))
+        XCTAssertNil(clock.liveCue(from: nil, to: clock.reading(at: 1)))
+        XCTAssertEqual(clock.liveCue(from: awake, to: clock.reading(at: 8.75)), .rest(group.restSound))
+        XCTAssertEqual(clock.liveCue(from: awake, to: clock.reading(at: 18.75)), .start(group.startSound))
+        XCTAssertEqual(clock.liveCue(from: awake, to: clock.reading(at: 26.75)), .finish(group.endSound))
+        XCTAssertNil(clock.liveCue(from: awake, to: clock.reading(at: 27)))
+        let short = try XCTUnwrap(WatchTrainingTimeline(interval: IntervalGroup(runTime: 1), countdown: 3))
+        XCTAssertNil(short.liveCue(from: nil, to: short.reading(at: 0.75)))
+    }
+
     func testMalformedSyncedGroupsCannotOverflowOrCreateUnboundedTimers() {
         var group = PaceRunGroup()
         group.totalDistance = Int.max
@@ -172,6 +206,23 @@ extension WatchTrainingTimelineTests {
 }
 
 extension WatchTrainingTimelineTests {
+    func testQuickTimerCountsEveryPreparationSecondButOnlyLastThreeOfRecovery() throws {
+        for seconds in [0, 1, 3, 5, 6, 60] {
+            let timer = QuickInterval(work: 8, rest: 6, rounds: 2, prepare: seconds)
+            let phone = try XCTUnwrap(QuickIntervalSchedule(timer))
+            let plan = SavedPlan(trainingType: .intervalTraining, configData: try JSONEncoder().encode(timer.training))
+            let watch = try XCTUnwrap(WatchTrainingTimeline.choices(for: plan).first)
+            let preparation = (-seconds..<0).map { Double($0) }
+            XCTAssertEqual(phone.signals.map(\.time), preparation + [0, 8, 11, 12, 13, 14, 22])
+            XCTAssertNil(watch.preparationCue(seconds + 1))
+            XCTAssertNil(watch.preparationCue(0))
+            for beat in 0..<seconds {
+                XCTAssertEqual(watch.preparationCue(seconds - beat), .countdown(timer.sounds[1]))
+            }
+            XCTAssertEqual(watch.firstCue, seconds == 0 ? .start(timer.sounds[0]) : .countdown(timer.sounds[1]))
+        }
+    }
+
     func testEveryQuickPackMatchesPhoneFromPreparationToFinish() throws {
         for pack in SoundType.sets {
             let timer = QuickInterval(work: 4, rest: 5, rounds: 2, sets: 2, setRest: 2,

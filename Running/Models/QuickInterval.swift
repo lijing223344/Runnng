@@ -86,7 +86,7 @@ struct QuickIntervalSchedule {
         var events: [Signal] = []
         let tick = plan.sounds[1]
         func countdown(until end: Double, length: Int) {
-            for s in (0..<min(3, length)).reversed() {
+            for s in (0..<length).reversed() {
                 events.append(Signal(time: end - Double(s + 1), sound: tick))
             }
         }
@@ -99,7 +99,7 @@ struct QuickIntervalSchedule {
             time += step.remaining
             if !work {
                 // Never stack a countdown beep on the recovery cue.
-                countdown(until: time, length: step.seconds - 1)
+                countdown(until: time, length: min(group.restCountdownLeadSeconds, step.seconds - 1))
             }
         }
         events.append(Signal(time: timeline.duration, sound: group.endSound))

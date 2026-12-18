@@ -40,6 +40,17 @@ final class TrainingSessionClockTests: XCTestCase {
         XCTAssertNil(old.trainingSeconds)
     }
 
+    func testFiveSecondPreparationEmitsEachCountOnlyOnceBeforeStart() {
+        var clock = TrainingSessionClock(countdown: 5, at: start)
+        XCTAssertEqual(clock.countdownSeconds, 5)
+        for tick in 1...4 {
+            let now = start.addingTimeInterval(Double(tick))
+            XCTAssertEqual(clock.advance(to: now, paused: false), .countdown(5 - tick))
+            XCTAssertEqual(clock.advance(to: now, paused: false), .idle)
+        }
+        XCTAssertEqual(clock.advance(to: start.addingTimeInterval(5), paused: false), .start(0))
+    }
+
     func testMissedTicksConsumePreparationAndCarryTheWholeGapIntoTraining() {
         var clock = TrainingSessionClock(countdown: 3, at: start)
         XCTAssertEqual(clock.advance(to: start.addingTimeInterval(22), paused: false), .start(19))

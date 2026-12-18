@@ -472,6 +472,46 @@ final class FieldTestAudioAccuracyTests: XCTestCase {
         }
     }
 
+    /// Ordinary interval workouts play through the sound pool, separately
+    /// from the quick timer. Sample the shared mixer before the volume fader.
+    @MainActor
+    func testIntervalCountdownAndStartReachTheMixer() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["PACECOACH_TIMING"] == "1")
+        let sound = SoundManager.shared
+        let volume = sound.volume
+        let vibration = sound.vibrationEnabled
+        sound.setVolume(0)
+        sound.setVibrationEnabled(false)
+        sound.beginTrainingRuntimeSupport()
+        defer {
+            sound.endTrainingRuntimeSupport()
+            sound.setVibrationEnabled(vibration)
+            sound.setVolume(volume)
+        }
+        sound.prepareCues([.coachStart], includingCountdown: true)
+        let player = try XCTUnwrap(sound.makeCuePlayer())
+        defer { sound.releaseCuePlayer(player) }
+        let engine = try XCTUnwrap(player.engine)
+        let mixer = try XCTUnwrap(engine.outputConnectionPoints(for: player, outputBus: 0).first?.node)
+        let format = mixer.outputFormat(forBus: 0)
+        let recorder = OnsetRecorder(rate: format.sampleRate)
+        mixer.installTap(onBus: 0, bufferSize: 512, format: format) { recorder.handle($0, $1) }
+        defer { mixer.removeTap(onBus: 0) }
+        let start = ContinuousClock.now
+        let host = FieldTestHostClock.sample().base
+        for second in 0...5 {
+            try await Task.sleep(until: start + .seconds(second), clock: .continuous)
+            if second == 5 { sound.playSound(.coachStart) }
+            else { sound.playCountdown(5 - second) }
+        }
+        try await Task.sleep(for: .milliseconds(800))
+        let seconds = recorder.recorded.map { (Double($0) - Double(host)) / FieldTestHostClock.ticksPerSecond }
+        print("INTERVAL_ONSETS seconds=\(seconds)")
+        for second in 0...5 {
+            XCTAssertTrue(seconds.contains { abs($0 - Double(second)) < 0.25 }, "Missing cue at \(second) s")
+        }
+    }
+
     /// Detect output on the player node, including the metronome loop seam.
     @MainActor
     func testTimerAndMetronomeThroughEngine() async throws {
@@ -507,22 +547,22 @@ final class FieldTestAudioAccuracyTests: XCTestCase {
         tempo.stop()
         try check(clicks.recorded, count: 8, period: 1.0 / 3)
 
-        let plan = QuickInterval(work: 1, rest: 1, rounds: 2, prepare: 2, pack: "sound_group_glass")
+        let plan = QuickInterval(work: 1, rest: 1, rounds: 2, prepare: 5, pack: "sound_group_glass")
         let clock = QuickIntervalPlayer(schedule: try XCTUnwrap(QuickIntervalSchedule(plan)))
         clock.start()
         defer { clock.close() }
         let ticks = try record(clock.audio)
-        try await Task.sleep(for: .seconds(3.6))
+        try await Task.sleep(for: .seconds(6.6))
         clock.audio.player?.removeTap(onBus: 0)
         clock.pause()
         // Intervals alone also pass if a blocked startup missed the first
-        // count entirely and the recorder caught four subsequent tones.
+        // count entirely and the recorder caught only subsequent tones.
         let first = try XCTUnwrap(ticks.recorded.first)
         let pair = FieldTestHostClock.sample()
         let heard = pair.continuous + (Double(first) - Double(pair.base)) / FieldTestHostClock.ticksPerSecond
         print("QUICK_FIRST delta_ms=\((heard - clock.anchor) * 1000)")
         XCTAssertEqual(heard, clock.anchor, accuracy: 0.02)
-        try check(ticks.recorded, count: 4, period: 1)
+        try check(ticks.recorded, count: 7, period: 1)
     }
 
     /// Exercise the actual player with a simulated interruption. The turn
