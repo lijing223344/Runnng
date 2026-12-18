@@ -240,7 +240,7 @@
 "reps_short" = "reps";
 "watch_choose_group" = "Choose your group";
 "watch_no_health" = "Background timing unavailable";
-"watch_health_detail" = "Allow workouts in Health to keep timing with your wrist down. You can still use the timer on screen.";
+"watch_health_detail" = "Allow workouts in Health. In screen-only mode, sounds and haptics may stop when you lower your wrist.";
 "watch_foreground" = "Use on screen";
 "watch_foreground_label" = "Screen only";
 "watch_invalid_plan" = "Plan unavailable. Sync again from iPhone.";
@@ -347,4 +347,7 @@
 "watch_test_cue" = "Test cue";
 "watch_cue_muted" = "Volume is zero. Adjust it in PaceCoach on iPhone.";
 "watch_connected" = "Connected";
-"watch_latest" = "Latest plan";
+"watch_latest" = "Latest · Preview";
+"watch_new" = "New on Watch";
+"watch_start_countdown" = "Start in %d s";
+"watch_new_hint" = "Set up a separate workout on your watch";

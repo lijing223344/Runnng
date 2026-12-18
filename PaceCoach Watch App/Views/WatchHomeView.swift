@@ -47,10 +47,13 @@ struct WatchHomeView: View {
                 NavigationLink {
                     WatchQuickStartView()
                 } label: {
-                    Label("quick_start".localized, systemImage: "timer")
+                    Label("watch_new".localized, systemImage: "plus.circle")
                         .font(.headline)
-                        .foregroundStyle(WDS.Colors.success)
+                        .foregroundStyle(WDS.Colors.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: 44)
                 }
+                .accessibilityHint("watch_new_hint".localized)
                 .accessibilityIdentifier("watch_quick_start")
 
                 if connectivity.receivedPlans.isEmpty {
@@ -126,7 +129,10 @@ struct PlanRowView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 if latest {
-                    Text("watch_latest".localized).font(.caption2.bold()).foregroundStyle(accentColor)
+                    Text("watch_latest".localized)
+                        .font(.caption2.bold())
+                        .foregroundStyle(accentColor)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Text(plan.name.isEmpty ? typeLabel : plan.name)
                     .font(.headline)

@@ -240,7 +240,7 @@
 "reps_short" = "次";
 "watch_choose_group" = "选择所在组";
 "watch_no_health" = "后台计时不可用";
-"watch_health_detail" = "请在「健康」中允许记录体能训练，以便落腕后继续计时。也可先在亮屏时使用。";
+"watch_health_detail" = "请允许在「健康」中记录体能训练。仅亮屏使用时，落腕后可能没有声音和震动。";
 "watch_foreground" = "仅亮屏使用";
 "watch_foreground_label" = "仅亮屏";
 "watch_invalid_plan" = "计划无法使用，请从 iPhone 重新同步。";
@@ -347,4 +347,7 @@
 "watch_test_cue" = "测试提示";
 "watch_cue_muted" = "音量为零，请在手机 PaceCoach 中调整。";
 "watch_connected" = "已连接";
-"watch_latest" = "最新计划";
+"watch_latest" = "最新同步 · 预览";
+"watch_new" = "手表新建";
+"watch_start_countdown" = "开始 · %d 秒倒计时";
+"watch_new_hint" = "在手表上设置独立训练";
