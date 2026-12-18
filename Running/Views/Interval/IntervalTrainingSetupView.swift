@@ -6,7 +6,6 @@ struct IntervalTrainingSetupView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var localization = LocalizationManager.shared
     let isQuickStart: Bool
-    let recentPlanID: UUID?
     @State private var training = IntervalTraining()
     @State private var editingGroup: IntervalGroup?
     @State private var trainingToStart: IntervalTraining?
@@ -30,8 +29,7 @@ struct IntervalTrainingSetupView: View {
     private var selectedHistoryPlans: [SavedPlan] {
         historyPlans.filter { selectedHistoryPlanIDs.contains($0.id) }
     }
-    init(isQuickStart: Bool = false, recentPlanID: UUID? = nil) {
-        self.recentPlanID = recentPlanID
+    init(isQuickStart: Bool = false) {
         self.isQuickStart = isQuickStart
     }
 
@@ -46,6 +44,12 @@ struct IntervalTrainingSetupView: View {
             if isHistoryTab {
                 historyList
             } else {
+                if !isQuickStart, let recent = historyPlans.first {
+                    RecentPlanShortcut(plan: recent) {
+                        selectedHistoryPlanIDs = [recent.id]
+                        activeTab = .history
+                    }
+                }
                 if !training.groups.isEmpty {
                     startCountdownCard
                         .padding(.horizontal, 16)
@@ -125,11 +129,7 @@ struct IntervalTrainingSetupView: View {
                 initializeQuickStartTrainingIfNeeded()
             }
             syncSelectedGroups(selectFirstIfEmpty: true)
-            refreshHistoryPlans(selectFirstIfNeeded: recentPlanID == nil)
-            if let recentPlanID, historyPlans.contains(where: { $0.id == recentPlanID }) {
-                selectedHistoryPlanIDs = [recentPlanID]
-                activeTab = .history
-            }
+            refreshHistoryPlans(selectFirstIfNeeded: true)
         }
         .onChange(of: training.countdownSeconds) { _, _ in
             persistTraining()

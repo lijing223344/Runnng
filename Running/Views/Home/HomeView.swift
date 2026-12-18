@@ -7,10 +7,8 @@ struct HomeView: View {
     @ObservedObject private var storage = StorageManager.shared
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var selectedTab: HomeTab = .training
-    @State private var recentPlans: [SavedPlan] = []
     @State private var weekSessions = 0
     @State private var weekSeconds: TimeInterval = 0
-    @State private var lastSessionDate: Date?
 
     private enum HomeTab { case training, history, settings }
 
@@ -84,17 +82,6 @@ struct HomeView: View {
                         toolLink("metronome", symbol: "metronome.fill", ink: DS.Colors.model400Ink) { MetronomeView() }
                     }
                     .padding(.vertical, roomy ? 5 : 0)
-                    if !recentPlans.isEmpty {
-                        VStack(alignment: .leading, spacing: DS.Space.sm) {
-                            sectionTitle("recent_plans".localized)
-                            entryPanel {
-                                ForEach(recentPlans) { plan in
-                                    if plan.id != recentPlans.first?.id { rowDivider }
-                                    recentRow(plan)
-                                }
-                            }
-                        }
-                    }
                     let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 22))
                                       : AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
                     layout {
@@ -156,14 +143,6 @@ struct HomeView: View {
                     label: "home_week_time".localized
                 )
                 .padding(.leading, DS.Space.md)
-                columnDivider
-                figureColumn(
-                    value: lastSessionDate.map {
-                        $0.formatted(.dateTime.month(.defaultDigits).day().locale(displayLocale))
-                    } ?? "no_records".localized,
-                    label: "last_session".localized
-                )
-                .padding(.leading, DS.Space.md)
             }
         }
         .padding(.horizontal, DS.Space.lg)
@@ -200,21 +179,6 @@ struct HomeView: View {
             .fill(DS.Colors.divider)
             .frame(width: 1, height: 34)
             .padding(.top, DS.Space.xxs)
-    }
-
-    private func recentRow(_ plan: SavedPlan) -> some View {
-        let pace = plan.trainingType == .paceRun
-        let type = plan.trainingType.rawValue.localized
-        let used = plan.lastUsedAt.formatted(.dateTime.month(.defaultDigits).day().hour().minute().locale(displayLocale))
-        return entryRow(
-            icon: pace ? "figure.run" : "repeat",
-            title: plan.name.isEmpty ? type : plan.name,
-            subtitle: plan.name.isEmpty || plan.name == type ? used : type + " · " + used,
-            accent: pace ? DS.Colors.paceRunInk : DS.Colors.intervalInk,
-            accessibilityID: "home_recent_\(plan.trainingType.rawValue)",
-            destination: pace ? AnyView(PaceRunSetupView(recentPlanID: plan.id))
-                              : AnyView(IntervalTrainingSetupView(recentPlanID: plan.id))
-        )
     }
 
     // MARK: - Entries
@@ -433,14 +397,12 @@ struct HomeView: View {
     // MARK: - Data
 
     private func refreshDashboard() {
-        recentPlans = Array(storage.loadPlans().prefix(2))
         let records = storage.loadTrainingRecords()
         let calendar = Calendar.current
         let week = calendar.dateInterval(of: .weekOfYear, for: Date())
         let inWeek = records.filter { week?.contains($0.startTime) ?? false }
         weekSessions = inWeek.count
         weekSeconds = inWeek.reduce(0) { $0 + $1.duration }
-        lastSessionDate = records.map(\.startTime).max()
     }
 
     private func formatDuration(_ interval: TimeInterval) -> String {

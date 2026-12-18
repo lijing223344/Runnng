@@ -1505,9 +1505,18 @@ final class RunningUITests: XCTestCase {
         stopActiveTraining(app)
         XCTAssertTrue(app.buttons["pace_add_plan_toolbar_button"].waitForExistence(timeout: 6))
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        let recent = app.buttons["home_recent_pace_run"].firstMatch
+        XCTAssertTrue(app.buttons["pace_manage_button"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["home_recent_pace_run"].exists)
+        XCTAssertFalse(app.staticTexts["Recent Plans"].exists)
+        XCTAssertFalse(app.buttons["module_recent_pace_run"].exists)
+        openIntervalTrainingPlans(app)
+        XCTAssertFalse(app.buttons["module_recent_pace_run"].exists)
+        XCTAssertFalse(app.buttons["module_recent_interval_training"].exists)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        openPaceTrainingPlans(app)
+        let recent = app.buttons["module_recent_pace_run"]
         XCTAssertTrue(recent.waitForExistence(timeout: 6))
-        if !recent.isHittable { app.swipeUp() }
+        XCTAssertTrue(recent.label.contains("New Group"))
         recent.tap()
         let button = app.buttons["pace_start_training_button"]
         XCTAssertTrue(waitUntil(timeout: 5) { button.exists && button.label.contains("Start Selected Plan (1)") })

@@ -8,6 +8,34 @@ struct TrainingPageBackground: View {
     }
 }
 
+/// Opens the module's latest saved plan in History without starting it.
+struct RecentPlanShortcut: View {
+    let plan: SavedPlan
+    let select: () -> Void
+
+    var body: some View {
+        Button(action: select) {
+            HStack(spacing: DS.Space.sm) {
+                Image(systemName: "clock.arrow.circlepath")
+                Text("recent_plans".localized)
+                Text(plan.name.isEmpty ? plan.trainingType.rawValue.localized : plan.name)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(DS.Colors.textPrimary)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption.bold())
+            }
+            .font(.subheadline)
+            .foregroundStyle(DS.Colors.textSecondary)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 20)
+        .accessibilityIdentifier("module_recent_\(plan.trainingType.rawValue)")
+    }
+}
+
 // MARK: - Selection Indicator
 
 struct TrainingSelectionIndicator: View {
