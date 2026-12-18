@@ -1,14 +1,11 @@
 import SwiftUI
+import OSLog
 
 struct WatchTrainingLaunchView: View {
     let plan: SavedPlan
     let isLocal: Bool
     private let choices: [WatchTrainingTimeline]
     @State private var index = 0
-    @State private var running: WatchTrainingTimeline?
-    @StateObject private var workout = WatchWorkoutSession()
-    @State private var checking = false
-    @State private var warnBeforeStart = false
     @AppStorage(WatchHapticManager.overrideKey) private var haptics = WatchHapticManager.Preference.followPhone
     @AppStorage("watch_sound_volume") private var volume = 1.0
 
@@ -44,16 +41,7 @@ struct WatchTrainingLaunchView: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                     }
-                    Button {
-                        checking = true
-                    } label: {
-                        if checking { ProgressView() }
-                        else { Label("watch_start".localized, systemImage: "play.fill").font(.headline) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(plan.trainingType == .paceRun ? WDS.Colors.paceRun : WDS.Colors.interval)
-                    .disabled(checking)
-                    .accessibilityIdentifier("watch_start")
+                    WatchStartButton(plan: plan, selection: selection, isLocal: isLocal)
 
                     Picker("sound_vibration".localized, selection: $haptics) {
                         Text("watch_haptic_follow".localized).tag(WatchHapticManager.Preference.followPhone)
@@ -77,23 +65,6 @@ struct WatchTrainingLaunchView: View {
             }
         }
         .navigationTitle(choices.count > 1 && !plan.name.isEmpty ? plan.name : plan.trainingType.rawValue.localized)
-        .task(id: checking) {
-            guard checking, choices.indices.contains(index) else { return }
-            WatchSoundManager.shared.prepareFirstCue(choices[index].firstCue)
-            let authorized = await workout.authorize()
-            guard !Task.isCancelled else { return }
-            checking = false
-            if authorized { launch(authorized: true) } else { warnBeforeStart = true }
-        }
-        .alert("watch_no_health".localized, isPresented: $warnBeforeStart) {
-            Button("watch_foreground".localized) { launch(authorized: false) }
-            Button("watch_cancel".localized, role: .cancel) {}
-        } message: {
-            Text("watch_health_detail".localized)
-        }
-        .fullScreenCover(item: $running) { selection in
-            WatchTrainingView(plan: plan, timeline: selection, workout: workout, isLocal: isLocal)
-        }
     }
 
     private func summary(_ selection: WatchTrainingTimeline) -> String {
@@ -101,13 +72,103 @@ struct WatchTrainingLaunchView: View {
         let count = selection.sets > 1 ? "\(selection.sets) × \(selection.repetitions)" : String(selection.repetitions)
         return distance + count + " " + (selection.type == .paceRun ? "watch_segment" : "watch_rep").localized
     }
+}
 
-    private func launch(authorized: Bool) {
-        guard choices.indices.contains(index), running == nil else { return }
-        let selected = choices[index]
-        WatchSoundManager.shared.beginTrainingRuntimeSupport(firstCue: selected.firstCue)
+/// Both entry points freeze the exact plan and group at the tap, including
+/// while the Health authorization sheet is open.
+struct WatchStartButton: View {
+    let plan: SavedPlan
+    let selection: WatchTrainingTimeline
+    let isLocal: Bool
+    @StateObject private var workout = WatchWorkoutSession()
+    @State private var pending: Request?
+    @State private var running: Request?
+    @State private var warnBeforeStart = false
+    private let logger = Logger(subsystem: "com.pacecoach.watch", category: "launch")
+
+    private struct Request: Identifiable {
+        let id = UUID()
+        let plan: SavedPlan
+        let timeline: WatchTrainingTimeline
+    }
+
+    var body: some View {
+        Button {
+            guard pending == nil, running == nil else { return }
+            logger.info("Start tapped local=\(isLocal) countdown=\(selection.countdown)")
+            WatchSoundManager.shared.primeForStart(selection)
+            pending = Request(plan: plan, timeline: selection)
+        } label: {
+            if pending != nil {
+                ProgressView()
+            } else {
+                let title = selection.countdown > 0
+                    ? "watch_start_countdown".localized(with: selection.countdown)
+                    : "watch_start".localized
+                Label(title, systemImage: "play.fill")
+                    .font(.headline)
+                    .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(plan.trainingType == .paceRun ? WDS.Colors.paceRun : WDS.Colors.interval)
+        .disabled(pending != nil || running != nil)
+        .accessibilityIdentifier("watch_start")
+        .task(id: selection.previewCue) {
+            WatchSoundManager.shared.prepareCues(for: selection)
+        }
+        .task(id: pending?.id) {
+            guard let request = pending else { return }
+            let authorized = await workout.authorize()
+            guard !Task.isCancelled, request.id == pending?.id else {
+                WatchSoundManager.shared.cancelPriming()
+                return
+            }
+            logger.info("Workout authorized=\(authorized)")
+            warnBeforeStart = !authorized
+            if authorized { begin(request, authorized: true) }
+            // Present only once. Confirming screen-only mode replaces the
+            // warning in place so dismissal cannot hide the first count.
+            var presentation = Transaction()
+            presentation.disablesAnimations = true
+            withTransaction(presentation) {
+                running = request
+                pending = nil
+            }
+        }
+        .fullScreenCover(item: $running, onDismiss: {
+            if warnBeforeStart { WatchSoundManager.shared.cancelPriming() }
+            warnBeforeStart = false
+        }) { request in
+            if warnBeforeStart {
+                ScrollView {
+                    VStack(spacing: 6) {
+                        Text("watch_no_health".localized).font(.headline)
+                        Text("watch_health_detail".localized)
+                            .font(.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("watch_foreground".localized) {
+                            guard warnBeforeStart else { return }
+                            begin(request, authorized: false)
+                            warnBeforeStart = false
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("watch_start_foreground")
+                        Button("watch_cancel".localized, role: .cancel) { running = nil }
+                    }
+                    .multilineTextAlignment(.center)
+                }
+            } else {
+                WatchTrainingView(plan: request.plan, timeline: request.timeline, workout: workout, isLocal: isLocal)
+            }
+        }
+    }
+
+    private func begin(_ request: Request, authorized: Bool) {
+        logger.info("Launch confirmed local=\(isLocal)")
+        WatchSoundManager.shared.beginTrainingRuntimeSupport(for: request.timeline)
         workout.start(authorized: authorized)
-        running = selected
     }
 }
 

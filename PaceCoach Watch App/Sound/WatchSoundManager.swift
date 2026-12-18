@@ -12,6 +12,8 @@ final class WatchSoundManager: ObservableObject {
     private var training = false
     private var servicesLost = false
     private var volume = loadStoredVolume()
+    private var warmKeys: [String] = []
+    private let logger = Logger(subsystem: "com.pacecoach.watch", category: "session")
     private var lastScheduledAt: TimeInterval = 0
     private var lastScheduledKey = ""
     private lazy var output = WatchCueOutput { [weak self] unavailable in
@@ -22,7 +24,10 @@ final class WatchSoundManager: ObservableObject {
     private init() {
         observer = TrainingAudioSession.events.sink { [weak self] event in
             guard let self else { return }
+            logger.info("Session event=\(String(describing: event), privacy: .public)")
             switch event {
+            case .wake:
+                revalidateSession()
             case .lost, .servicesLost:
                 if case .servicesLost = event { servicesLost = true }
                 output.invalidate()
@@ -31,51 +36,70 @@ final class WatchSoundManager: ObservableObject {
                 if case .reset = event { servicesLost = false }
                 guard !servicesLost else { return }
                 output.invalidate()
-                if training { output.activate() }
+                if training { output.activate(warming: warmKeys) }
             }
         }
     }
 
-    private func firstKey(_ cue: WatchTrainingTimeline.Cue) -> String? {
-        guard volume > 0 else { return nil }
+    private func key(for cue: WatchTrainingTimeline.Cue) -> String {
         switch cue {
         case .countdown(let sound): return sound?.rawValue ?? "countdown_normal"
-        case .start(let sound), .split(let sound): return sound.rawValue
-        default: return nil
+        case .start(let sound), .split(let sound), .rest(let sound), .finish(let sound):
+            return sound.rawValue
+        case .warning(let seconds):
+            return (1...3).contains(seconds) ? "warn_\(seconds)" : "countdown_normal"
         }
     }
 
-    // No activation, sound or haptics during the authorization check.
-    func prepareFirstCue(_ cue: WatchTrainingTimeline.Cue) {
-        guard !servicesLost, let key = firstKey(cue) else { return }
-        output.prepare(key)
+    private func openingKeys(_ timeline: WatchTrainingTimeline) -> [String] {
+        guard volume > 0 else { return [] }
+        let first = key(for: timeline.firstCue)
+        let start = key(for: timeline.previewCue)
+        return first == start ? [first] : [first, start]
     }
 
-    func beginTrainingRuntimeSupport(firstCue: WatchTrainingTimeline.Cue) {
+    // Construct the clips on the serial queue while the user sets up the
+    // workout. No playback or explicit session activation during preview.
+    func prepareCues(for timeline: WatchTrainingTimeline) {
+        guard !servicesLost, !training else { return }
+        for key in openingKeys(timeline) { output.prepare(key) }
+    }
+
+    // Only an explicit tap may start warming the output route. HealthKit
+    // and the timer never wait for it. Cancellation does not start a workout.
+    func primeForStart(_ timeline: WatchTrainingTimeline) {
+        guard !training, !servicesLost, volume > 0 else { return }
+        output.activate(warming: openingKeys(timeline), training: false)
+    }
+
+    func cancelPriming() {
+        guard !training else { return }
+        output.cancelPriming()
+    }
+
+    func beginTrainingRuntimeSupport(for timeline: WatchTrainingTimeline) {
         training = true
         lastScheduledKey = ""
-        if !servicesLost { output.activate(firstKey: firstKey(firstCue)) }
+        warmKeys = openingKeys(timeline)
+        if !servicesLost { output.activate(warming: warmKeys) }
     }
 
     func endTrainingRuntimeSupport() {
         training = false
+        warmKeys.removeAll()
         output.endTraining()
     }
 
-    func recoverIfNeeded() {
-        if training && audioInterrupted && !servicesLost { output.activate() }
+    // A wrist raise may have no matching AVAudioSession interruption.
+    // Preserve players, including a cue already sounding at the transition.
+    func revalidateSession() {
+        guard training, !servicesLost else { return }
+        output.activate(warming: audioInterrupted ? warmKeys : [])
     }
 
-    func playCountdown() {
-        schedule("countdown_normal")
-    }
-
-    func playPreWarning(secondsLeft: Int) {
-        schedule((1...3).contains(secondsLeft) ? "warn_\(secondsLeft)" : "countdown_normal")
-    }
-
-    func playSound(_ type: SoundType) {
-        schedule(type.rawValue)
+    func prepareNextBeat(_ cue: WatchTrainingTimeline.Cue) {
+        guard training, !servicesLost, volume > 0 else { return }
+        output.prepare(key(for: cue), forPlayback: true)
     }
 
     func setVolume(_ newVolume: Float) {
@@ -85,13 +109,14 @@ final class WatchSoundManager: ObservableObject {
         UserDefaults.standard.set(volume, forKey: "watch_sound_volume")
     }
 
-    private func schedule(_ key: String) {
+    func play(_ cue: WatchTrainingTimeline.Cue, deadline: ContinuousClock.Instant?) {
+        let key = key(for: cue)
         guard !servicesLost, volume > 0 else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if key == lastScheduledKey, now - lastScheduledAt < 0.05 { return }
         lastScheduledKey = key
         lastScheduledAt = now
-        output.play(key, volume: volume, training: training, requestedAt: now)
+        output.play(key, volume: volume, training: training, deadline: deadline)
     }
 
     private static func loadStoredVolume() -> Float {
@@ -130,23 +155,26 @@ nonisolated private final class WatchCueOutput: @unchecked Sendable {
         }
     }
 
-    func activate(firstKey: String? = nil) {
+    func activate(warming keys: [String], training: Bool = true) {
         queue.async { [self] in
             do {
-                try TrainingAudioSession.configure(training: true)
+                try TrainingAudioSession.configure(training: training)
                 setActive(true)
             } catch {
                 logger.error("Audio session failed: \(error.localizedDescription, privacy: .public)")
                 setActive(false)
                 return
             }
-            guard let firstKey else { return }
-            // Warm the decoder only after the user has committed to starting.
-            // The timing path never waits for activation or preparation.
-            if (try? player(for: firstKey)?.prepareToPlay()) != true {
-                players[firstKey] = nil
-                logger.notice("Will retry first cue at playback")
-            }
+            for key in keys { prepareOnQueue(key, forPlayback: true) }
+        }
+    }
+
+    func cancelPriming() {
+        queue.async { [self] in
+            guard !players.values.contains(where: { $0.isPlaying }) else { return }
+            players.removeAll()
+            if active { TrainingAudioSession.cancelPriming() }
+            active = false
         }
     }
 
@@ -174,16 +202,26 @@ nonisolated private final class WatchCueOutput: @unchecked Sendable {
         return player
     }
 
-    func prepare(_ key: String) {
-        queue.async { [self] in
-            do { _ = try player(for: key) }
-            catch { logger.notice("Will retry cue preparation at playback: \(error.localizedDescription)") }
+    func prepare(_ key: String, forPlayback: Bool = false) {
+        queue.async { [self] in prepareOnQueue(key, forPlayback: forPlayback) }
+    }
+
+    private func prepareOnQueue(_ key: String, forPlayback: Bool) {
+        do {
+            guard let player = try player(for: key), forPlayback, active, !player.isPlaying else { return }
+            if !player.prepareToPlay() { players[key] = nil }
+        } catch {
+            logger.notice("Will retry \(key, privacy: .public) at playback")
         }
     }
 
-    func play(_ key: String, volume: Float, training: Bool, requestedAt: TimeInterval) {
+    func play(_ key: String, volume: Float, training: Bool, deadline: ContinuousClock.Instant?) {
         queue.async { [self] in
             do {
+                if let deadline, ContinuousClock.now >= deadline {
+                    logger.notice("Cue expired in queue \(key, privacy: .public)")
+                    return
+                }
                 if !active { try TrainingAudioSession.configure(training: training) }
                 guard let player = try player(for: key) else {
                     logger.error("No audio for \(key, privacy: .public)")
@@ -193,7 +231,7 @@ nonisolated private final class WatchCueOutput: @unchecked Sendable {
                 if player.currentTime != 0 { player.currentTime = 0 }
                 player.volume = volume
                 // A manual test has no following beat and may need a cold audio start.
-                guard !training || ProcessInfo.processInfo.systemUptime - requestedAt < 0.5 else {
+                if let deadline, ContinuousClock.now >= deadline {
                     logger.notice("Dropped stale cue \(key, privacy: .public)")
                     return
                 }

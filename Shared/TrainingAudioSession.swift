@@ -4,7 +4,12 @@ import Combine
 /// The OS owns the output route. Losing it changes only the sound path,
 /// never the athlete's clock or an explicit pause.
 enum TrainingAudioSession {
-    enum Event { case lost, ended, route, servicesLost, reset }
+    enum Event {
+        case lost, ended, route, servicesLost, reset
+#if os(watchOS)
+        case wake
+#endif
+    }
 
     static var events: AnyPublisher<Event, Never> {
         let center = NotificationCenter.default
@@ -20,6 +25,9 @@ enum TrainingAudioSession {
                       let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return nil }
                 switch reason {
                 case .oldDeviceUnavailable, .newDeviceAvailable, .noSuitableRouteForCategory: return .route
+#if os(watchOS)
+                case .wakeFromSleep, .routeConfigurationChange: return .wake
+#endif
                 default: return nil
                 }
             }
@@ -44,6 +52,12 @@ enum TrainingAudioSession {
 #endif
         try session.setActive(true)
     }
+
+#if os(watchOS)
+    nonisolated static func cancelPriming() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+#endif
 
     nonisolated static func endTraining() {
         try? AVAudioSession.sharedInstance().setPrefersNoInterruptionsFromSystemAlerts(false)

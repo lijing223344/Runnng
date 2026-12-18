@@ -45,9 +45,13 @@ final class WatchWorkoutSession: NSObject, ObservableObject, HKWorkoutSessionDel
             active.delegate = self
             let now = Date()
             active.startActivity(with: now)
-            live.beginCollection(withStart: now) { [weak self, weak active] ok, _ in
+            live.beginCollection(withStart: now) { [weak self, weak active] ok, error in
                 guard !ok, let self, let active else { return }
-                Task { @MainActor in self.lostSession(active) }
+                let code = (error as NSError?)?.code ?? 0
+                Task { @MainActor in
+                    self.logger.error("Workout collection failed code=\(code)")
+                    self.lostSession(active)
+                }
             }
         } catch {
             foregroundOnly = true
@@ -88,13 +92,19 @@ final class WatchWorkoutSession: NSObject, ObservableObject, HKWorkoutSessionDel
     }
 
     nonisolated func workoutSession(_ workoutSession: HKWorkoutSession, didFailWithError error: Error) {
-        Task { @MainActor in lostSession(workoutSession) }
+        let code = (error as NSError).code
+        Task { @MainActor in
+            logger.error("Workout session failed code=\(code)")
+            lostSession(workoutSession)
+        }
     }
 
     nonisolated func workoutSession(_ workoutSession: HKWorkoutSession, didChangeTo toState: HKWorkoutSessionState,
                                     from fromState: HKWorkoutSessionState, date: Date) {
-        if toState == .ended {
-            Task { @MainActor in lostSession(workoutSession) }
+        Task { @MainActor in
+            guard workoutSession === session else { return }
+            logger.info("Workout state=\(toState.rawValue) running=\(toState == .running)")
+            if toState == .ended { lostSession(workoutSession) }
         }
     }
 }

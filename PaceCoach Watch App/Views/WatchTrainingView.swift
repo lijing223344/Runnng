@@ -40,6 +40,18 @@ struct WatchTrainingView: View {
                 Text("watch_training_complete".localized).font(.headline)
                 Text(watchTime(timeline.duration)).font(WDS.Typo.timerMedium).monospacedDigit()
                 Button("watch_done".localized) { dismiss() }.tint(WDS.Colors.success)
+            } else if confirmStop && !dimmed {
+                ScrollView {
+                    VStack(spacing: 5) {
+                        Text("watch_stop_confirm".localized)
+                            .font(.headline)
+                            .multilineTextAlignment(.center)
+                            .accessibilityAddTraits(.isHeader)
+                        Button("watch_stop".localized, role: .destructive) { stop() }
+                            .accessibilityIdentifier("watch_confirm_stop")
+                        Button("watch_cancel".localized, role: .cancel) { confirmStop = false }
+                    }
+                }
             } else {
                 if sound.audioInterrupted && !paused {
                     Label("watch_audio_lost".localized, systemImage: "speaker.slash.fill")
@@ -66,14 +78,16 @@ struct WatchTrainingView: View {
         .background(Color.black.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .interactiveDismissDisabled(!finished)
-        .alert("watch_stop_confirm".localized, isPresented: $confirmStop) {
-            Button("watch_stop".localized, role: .destructive) { stop() }
-            Button("watch_cancel".localized, role: .cancel) {}
-        }
         .onAppear(perform: start)
         .onChange(of: scenePhase) { _, phase in
-            logger.info("Scene active=\(phase == .active)")
-            if phase == .active { sound.recoverIfNeeded(); tick() }
+            logger.info("Scene phase=\(String(describing: phase), privacy: .public) foregroundOnly=\(workout.foregroundOnly)")
+        }
+        .onChange(of: dimmed) { _, reduced in
+            logger.info("Dimmed=\(reduced)")
+        }
+        // Both properties can change during a single wrist raise, in either order.
+        .onChange(of: scenePhase == .active && !dimmed) { _, awake in
+            if awake { wake() }
         }
         .onDisappear { finish(completed: false) }
     }
@@ -155,6 +169,13 @@ struct WatchTrainingView: View {
         timer?.schedule(deadline: .now() + max(0, delay - (now - instant)), leeway: .milliseconds(2))
     }
 
+    private func wake() {
+        guard timer != nil, !paused, !finished else { return }
+        logger.info("Wake foregroundOnly=\(workout.foregroundOnly)")
+        sound.revalidateSession()
+        tick()
+    }
+
     private func tick() {
         guard timer != nil, !paused, !finished else { return }
         let instant = now
@@ -172,20 +193,32 @@ struct WatchTrainingView: View {
             guard countdown != value else { return }
             countdown = value
             // Skip a stale tick near the next whole second or the start cue.
-            if let cue = timeline.preparationCue(value), instant - lastBeep > 0.45,
-               -elapsed - Double(value - 1) > 0.35 {
+            let window = -elapsed - Double(value - 1) - 0.35
+            if let cue = timeline.preparationCue(value), instant - lastBeep > 0.45, window > 0 {
                 lastBeep = instant
-                haptic.emit(cue)
+                haptic.emit(cue, deadline: Self.origin.advanced(by: .seconds(instant + window)))
+            } else {
+                logger.notice("Skipped late countdown second=\(value) elapsed=\(elapsed)")
             }
             return
         }
         let next = timeline.reading(at: elapsed)
         if next.phase != .complete {
-            scheduleTick(remaining: next.remaining, progress: true, sampledAt: instant)
+            // The dimmed view uses a system countdown. Keep every whole
+            // second and phase deadline without redrawing progress at 5 Hz.
+            scheduleTick(remaining: next.remaining, progress: !dimmed && scenePhase == .active, sampledAt: instant)
         }
-        let cue = timeline.liveCue(from: reading, to: next)
+        if let cue = timeline.liveCue(from: reading, to: next) {
+            let window = timeline.remainingWindow(for: cue, at: next)
+            haptic.emit(cue, deadline: Self.origin.advanced(by: .seconds(instant + window)))
+        } else if timeline.cue(from: reading, to: next) != nil {
+            logger.notice("Skipped late transition elapsed=\(elapsed)")
+        }
+        if reading?.seconds != next.seconds || reading?.phase != next.phase || reading?.rep != next.rep || reading?.set != next.set,
+           let upcoming = timeline.nextBeat(after: next, at: elapsed) {
+            sound.prepareNextBeat(upcoming)
+        }
         reading = next
-        if let cue { haptic.emit(cue) }
         if next.phase == .complete { finish(completed: true) }
     }
 
@@ -195,7 +228,7 @@ struct WatchTrainingView: View {
             self.held = nil
             lastTick = nil
             nextTick = nil
-            sound.recoverIfNeeded()
+            sound.revalidateSession()
             logger.info("Resumed at \(now - anchor)")
             haptic.playResume()
             tick()

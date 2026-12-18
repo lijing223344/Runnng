@@ -35,28 +35,15 @@ class WatchHapticManager {
         WKInterfaceDevice.current().play(type)
     }
 
-    func emit(_ cue: WatchTrainingTimeline.Cue) {
+    func emit(_ cue: WatchTrainingTimeline.Cue, deadline: ContinuousClock.Instant? = nil) {
         switch cue {
-        case .countdown(let tick):
-            play(.click)
-            if let tick { sound.playSound(tick) }
-            else { sound.playCountdown() }
-        case .start(let type):
-            play(.start)
-            sound.playSound(type)
-        case .split(let type):
-            play(.directionUp)
-            sound.playSound(type)
-        case .rest(let type):
-            play(.stop)
-            sound.playSound(type)
-        case .finish(let type):
-            play(.success)
-            sound.playSound(type)
-        case .warning(let seconds):
-            play(.click)
-            sound.playPreWarning(secondsLeft: seconds)
+        case .countdown, .warning: play(.click)
+        case .start: play(.start)
+        case .split: play(.directionUp)
+        case .rest: play(.stop)
+        case .finish: play(.success)
         }
+        sound.play(cue, deadline: deadline)
     }
 
     func playPause() { play(.click) }
